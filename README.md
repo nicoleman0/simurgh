@@ -1,0 +1,65 @@
+# Simurgh
+
+Agent skills for taking a Linear issue to a merged pull request with several coding CLIs working together. Claude Code, Codex and OpenCode share one process: a thin coordinator sizes the issue, dispatches builders and reviewers as separate workers, and merges only after independent review and passing checks.
+
+The name comes from the Persian mythical bird. In Attar's *Conference of the Birds*, thirty birds (*si murgh*) make the journey and find that together they are the Simurgh.
+
+## How it works
+
+- **The builder never reviews its own work.** Codex-built changes get a Claude reviewer, and the reverse. OpenCode is the fallback when a CLI is out of usage.
+- **Review scales with issue size.** Small issues get a cheap screen first. Medium issues get one reviewer. Large issues get a parallel multi-reviewer pass.
+- **Reviewers report, builders fix.** After a fix, the coordinator checks each finding against the fixed revision before merging.
+- **Every worker gets an explicit model and effort.** [`routing.md`](skills/delivery/routing.md) maps role and size to a model, so cheap models do cheap work.
+- **The coordinator stays thin.** Workers read code, build and test. They write full reports to disk and send a short summary back, which keeps the coordinator's context small.
+- **Unattended batches.** [`batch.md`](skills/delivery/batch.md) runs a queue of issues, one fresh coordinator per issue, with a preflight check and a verified merge gate between them.
+
+## Contents
+
+| Path | What it does |
+|---|---|
+| [`skills/delivery`](skills/delivery/SKILL.md) | The process: Linear statuses, flow from pickup to closeout, roles, review rules. |
+| [`skills/delivery/routing.md`](skills/delivery/routing.md) | Model and effort per role, CLI and issue size. Fallback order. |
+| [`skills/delivery/batch.md`](skills/delivery/batch.md) | Unattended multi-issue runs. |
+| [`skills/delivery/wrap-up.md`](skills/delivery/wrap-up.md) | Closing a session: handoff, worktree cleanup, reporting the real end state. |
+| [`skills/delivery/scripts/github-delivery.sh`](skills/delivery/scripts/github-delivery.sh) | Preflight and pinned-SHA push for a feature branch. |
+| [`skills/delivery/scripts/usage.py`](skills/delivery/scripts/usage.py) | Token use per issue across Codex, Claude and OpenCode, read from local transcripts. |
+| [`skills/progress-update`](skills/progress-update/SKILL.md) | A one-sentence summary plus a status table. |
+| [`rules/sync.sh`](rules/sync.sh) | Builds Codex and OpenCode `AGENTS.md` files from `~/.claude/CLAUDE.md`, so all three CLIs follow the same rules. |
+
+## Requirements
+
+- At least two of [Claude Code](https://docs.claude.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex) and [OpenCode](https://opencode.ai). Cross-review needs two.
+- [Orca](https://github.com/stablyai/orca) with orchestration enabled (Settings, Experimental). It runs the workers in their own worktrees.
+- [Linear](https://linear.app) for issues, and the GitHub CLI (`gh`) for PRs.
+- Optional, referenced by the skills: [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) roles, pstack review skills, and [Engram](https://github.com/Gentleman-Programming/engram) memory. Without them, swap in your own review and planning skills.
+- Python 3.9+ and Bash.
+
+## Install
+
+The skills refer to themselves at `~/.agents/skills/...`. Clone anywhere, then link:
+
+```bash
+git clone https://github.com/nicoleman0/simurgh.git ~/dev/simurgh
+mkdir -p ~/.agents/skills ~/.claude/skills
+ln -s ~/dev/simurgh/rules ~/.agents/rules
+ln -s ~/dev/simurgh/skills/delivery ~/.agents/skills/delivery
+ln -s ~/dev/simurgh/skills/progress-update ~/.agents/skills/progress-update
+ln -s ~/.agents/skills/delivery ~/.claude/skills/delivery
+ln -s ~/.agents/skills/progress-update ~/.claude/skills/progress-update
+```
+
+To share rules across CLIs, add a `<!-- tool-specific -->` line to `~/.claude/CLAUDE.md`. Everything above it is copied to Codex and OpenCode. Then run:
+
+```bash
+~/.agents/rules/sync.sh
+```
+
+## Adapting it
+
+- **Models.** [`routing.md`](skills/delivery/routing.md) names the models I use. Replace them with what your subscriptions offer.
+- **Project details.** Put your Linear team, templates and verify skills in each project's `AGENTS.md`. The delivery skill defers to it.
+- **Usage.** `usage.py ABC-123` attributes sessions to an issue by the issue ID in the worktree path or the first messages, so name worktrees after issues.
+
+## License
+
+[MIT](LICENSE)

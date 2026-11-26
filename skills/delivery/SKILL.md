@@ -1,0 +1,101 @@
+---
+name: delivery
+description: How tracked work moves from a Linear issue to a merged PR, with BMAD roles, Orca workers, cross-CLI review and Engram memory. Use when starting, building, reviewing or shipping tracked work, coordinating its workers, or wrapping up its session and worktree to start fresh. Skip for quick questions and one-off edits.
+---
+
+# Delivery
+
+The project's `AGENTS.md` holds what is specific to it: Linear team and templates, product docs, verify skills, where to start. This skill holds the process. If they disagree, the project file wins.
+
+For multi-issue runs, use the [unattended batch procedure](batch.md).
+
+## Sources of truth
+
+- **Linear**: scope, priority and work state. Codex uses its Linear plugin; any agent can use `orca linear` (see the `orca-linear` skill).
+- **BMAD artifacts** (`_bmad-output/`): PRDs, architecture, epics and stories, when the project uses BMAD.
+- **Engram**: durable decisions and findings that are costly to rediscover. Save conclusions, not events.
+
+## Linear structure
+
+- Use finite outcome Projects with a clear completion boundary. Don't create a Project for each small fix.
+- Use labels for enduring areas and the team backlog for unselected ideas.
+- Use milestones for usable increments. Give each a completion criterion and contributing issues; dates are optional. Don't impose a research/backend/frontend/test waterfall.
+- Every issue states its user outcome and exclusions, source context and real prerequisites, ownership boundary, and acceptance criteria/checks.
+- Add blockers only for concrete technical prerequisites. Don't invent cross-Project blockers.
+- Use the project's Linear templates when its `AGENTS.md` names them.
+
+## Statuses
+
+- **Backlog**: captured, not picked up.
+- **Todo**: ready, authorized, bounded and unblocked.
+- **In Progress**: claimed.
+- **In Review**: reviewable results and checks exist (a PR for code).
+- **Done**: acceptance criteria met, implementation merged.
+
+## Flow
+
+1. **Pick up.** Take a Todo issue that meets the issue rules above; if not, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Move it to In Progress and record the chat and worktree on the issue. Unless the owner already said, ask which CLIs (Codex, Claude, OpenCode) have usage headroom (Orca's usage view; it warns at 80%) and name the fallback builder and reviewer now, not when one runs out.
+2. **Design**, only when interfaces or ownership are unclear: `bmad-agent-architect`, `pstack-architect`. Skip for small fixes.
+3. **Build** as an Orca worker in the issue's own Orca worktree (`orca worktree create --linear-issue <ID>`), never as an in-process subagent: `bmad-agent-dev` / `bmad-build`. Build the smallest useful end-to-end slice. Use `pstack-tdd` only when asked or when there is an obvious cheap test target.
+4. **Review** with the other CLI: Codex-built work gets a Claude reviewer, and the reverse. If that CLI is out of usage, use OpenCode ([routing.md](routing.md) has the fallback order). Start it as an Orca worker (`orchestration` skill). The reviewer reports findings and does not fix them; the builder fixes.
+   - `small`: a screen first, on the OpenCode review-screen row. It reads the diff against the acceptance criteria and reports findings or "clean". Start the full `medium` review only when it reports findings or doubts.
+   - `medium`: one reviewer, no subagents. It uses `pstack-interrogate` and checks the diff against the issue's acceptance criteria, plus `pstack-blast-radius` for risky diffs.
+   - `large`: the full `bmad-code-review`. Its parallel reviewers run on sonnet; only the lead uses the routing model. OpenCode has no BMAD skills: an OpenCode reviewer uses `pstack-interrogate` and `pstack-blast-radius` instead, and an OpenCode builder works from the spec without `bmad-build`.
+   - Before handing back a review fix, the fix worker runs the project lint checks that apply to the changed code and exercises each failure path the fix adds or changes. Report the commands, revision and results, including any path that could not be tested and why.
+   - After a fix, the coordinator checks each finding against the fixed revision using the original reproduction or another direct check. A passing regression test, a wording check against its source, or a clean lint run usually closes the corresponding finding.
+   - For an issue of any size, bring back an independent reviewer when the fix changes a consequential mechanism (for example, which records a deletion query selects) or the available evidence leaves the outcome uncertain. Route this as a focused `medium` review. Give the reviewer the findings, the diff since review, the check results and the remaining question. Required CI must pass before merge.
+5. **Verify** with the project's verify skills. Report what ran, what passed, and what was not verified.
+6. **Ship.** After review and checks: commit with the owner's Git identity, push a feature branch, open a PR, move the issue to In Review. Use ordinary Git and gh access first. The delivery request covers the feature-branch push and PR. Explicit merge authority given at pickup carries through independent review and passing checks.
+7. **Close out.** Run `~/.agents/skills/delivery/scripts/usage.py <ISSUE-ID>` and add its totals to the issue in one comment. Save durable decisions to Engram. After work ships (merged, published or deployed), post one Linear project update: outcomes, evidence, limits, next steps, links. Batch related work; no per-commit or pre-merge updates.
+
+## Session wrap-up
+
+When the user asks to wrap up, clean up the issue worktree, or start fresh, follow [wrap-up.md](wrap-up.md). This can finish the local session while a PR is still awaiting auto-merge. Keep that distinction explicit.
+
+## Roles
+
+| Role | Default CLI | Skills |
+|---|---|---|
+| Coordinator | the one talking to the owner | this skill, `orchestration` |
+| PM / spec | either | `bmad-agent-pm`, `bmad-spec`, `bmad-create-epics-and-stories` |
+| Architect | either | `bmad-agent-architect`, `pstack-architect` |
+| Builder | Codex; Claude, then OpenCode as fallback | `bmad-agent-dev`, `bmad-build`, `pstack-tdd` |
+| Reviewer | the CLI that did not build; OpenCode as fallback | `pstack-interrogate`, `pstack-blast-radius`; `bmad-code-review` for `large` |
+| Review screen, side tasks | OpenCode | none needed |
+
+## Coordinator
+
+- Keep the coordinator thin. It sizes, dispatches, integrates and reports. Workers read the code, build and test.
+- Builders, reviewers and fix workers are always Orca workers. The coordinator's own subagents are only for read-only side tasks: searching and summarizing.
+- Don't read full diffs, review files or evidence, and don't run analysis in the coordinator. Give that to a worker and read its summary.
+- Write every task spec with: objective; inputs (branch, issue, files, prior findings); boundaries (what not to touch, no subagents unless told); checks to run; output. Short specs lead workers to redo each other's work.
+- Every worker writes its full report to `/tmp/<ISSUE-ID>-<task>.md` and sends `worker_done` with at most 10 lines: outcome, checked revision, findings by severity, check results and report path. The coordinator reads the summary and opens the report only for a finding it must decide on.
+- Pass the exact verification command, revision, inputs and a short result to the reviewer. Link the full report for targeted checks. Keep repeated transcripts and CI logs outside prompts. Batch independent reads and run repeated measurements or historical replays in one command that returns a compact summary. Load full output on discrepancies.
+- Start one coordinator session per issue. Don't carry one session across issues.
+- While workers run, end the turn and wait for Orca's wake. Don't poll or re-read their work in full; read the worker's report and the diff summary.
+- Confirm every dispatch started. If the receipt shows `start_unknown`, read the worker's terminal, then resend once or start a fresh worker. Never end the turn on an unconfirmed dispatch.
+- Release a worker after its `worker_done` (`worker-release`). Give each follow-up task a fresh worker; don't send it to a finished worker's terminal.
+
+## Models and effort
+
+Every worker or subagent gets a model and effort from [routing.md](routing.md), chosen by role and size: the issue's size for the build, the task's own size for follow-ups. Never start one on the CLI's default. The owner can override any row in the session.
+
+## Cross-CLI review with Orca
+
+Orchestration must be on (Orca: Settings, Experimental). `--effort` requires `--model`.
+
+```bash
+orca orchestration run-create --objective "<ISSUE-ID>: review"
+orca orchestration task-create --spec "Review branch <branch> for <ISSUE-ID> against these acceptance criteria: <criteria>. Use pstack-interrogate. Do not start subagents. Report findings only."
+# large: "... Use bmad-code-review. Start its parallel reviewers with model sonnet, effort medium. Report findings only." --task-title "<ISSUE-ID> review"
+orca orchestration worker-start --task <taskId> --worktree current --agent claude --model <routing model> --effort <routing effort>
+# OpenCode: existing worktree only, no --effort
+orca orchestration worker-start --task <taskId> --worktree current --agent opencode --model <routing model>
+```
+
+End the turn after starting the worker. On wake, run `orca orchestration check --run <runId>` and handle every message.
+
+## Limits
+
+- Keep few issues in Todo and normally 1 or 2 In Progress.
+- Priorities are guidance. Features need not wait for feedback or rollout.
