@@ -48,6 +48,10 @@ For multi-issue runs, use the [unattended batch procedure](batch.md).
 6. **Ship.** After review and checks: commit with the owner's Git identity, push a feature branch, open a PR, move the issue to In Review. Use ordinary Git and gh access first. The delivery request covers the feature-branch push and PR. Explicit merge authority given at pickup carries through independent review and passing checks.
 7. **Close out.** Run `~/.agents/skills/delivery/scripts/usage.py <ISSUE-ID>` and add its totals to the issue in one comment. Save durable decisions to Engram. After work ships (merged, published or deployed), post one Linear project update: outcomes, evidence, limits, next steps, links. Batch related work; no per-commit or pre-merge updates.
 
+### Small-issue evaluation
+
+For the next ten completed small issues across projects, use the existing closeout reports to evaluate this route. Record size and any escalation reason, session count, fresh input and output by provider, pickup-to-merge time, review findings, later regressions and owner interventions. Count shared supervisor usage once. Compare with recent small issues of similar scope. Keep issue-level usage and private project details in the local evaluation log.
+
 ## Session wrap-up
 
 When the user asks to wrap up, clean up the issue worktree, or start fresh, follow [wrap-up.md](wrap-up.md). This can finish the local session while a PR is still awaiting auto-merge. Keep that distinction explicit.
@@ -71,14 +75,25 @@ When the user asks to wrap up, clean up the issue worktree, or start fresh, foll
 - Write every task spec with: objective; inputs (branch, issue, files, prior findings); boundaries (what not to touch, no subagents unless told); checks to run; output. Short specs lead workers to redo each other's work.
 - Every worker writes its full report to `/tmp/<ISSUE-ID>-<task>.md` and sends `worker_done` with at most 10 lines: outcome, checked revision, findings by severity, check results and report path. The coordinator reads the summary and opens the report only for a finding it must decide on.
 - Pass the exact verification command, revision, inputs and a short result to the reviewer. Link the full report for targeted checks. Keep repeated transcripts and CI logs outside prompts. Batch independent reads and run repeated measurements or historical replays in one command that returns a compact summary. Load full output on discrepancies.
-- Start one coordinator session per issue. Don't carry one session across issues.
+- For a small issue, the current chat coordinates the builder and independent screen directly in the issue worktree. Delegate coordination when sustained supervision, concurrent batch progress or another execution environment warrants it. Give each delegated coordinator one issue.
 - While workers run, end the turn and wait for Orca's wake. Don't poll or re-read their work in full; read the worker's report and the diff summary.
 - Confirm every dispatch started. If the receipt shows `start_unknown`, read the worker's terminal, then resend once or start a fresh worker. Never end the turn on an unconfirmed dispatch.
-- Release a worker after its `worker_done` (`worker-release`). Give each follow-up task a fresh worker; don't send it to a finished worker's terminal.
+- Keep the builder available through review. For a bounded fix on the same change, resume its dispatch with the finding, revision and failing check using Orca’s supported follow-up operation. Start a fresh worker when context is lost, the same check fails twice, the scope changes or the dispatch cannot resume. Release settled workers once their follow-ups are resolved.
 
 ## Models and effort
 
 Every worker or subagent gets a model and effort from [routing.md](routing.md), chosen by role and size: the issue's size for the build, the task's own size for follow-ups. Never start one on the CLI's default. The owner can override any row in the session.
+
+### Dispatching a small issue
+
+Use `scripts/small-dispatch.py` for small-issue builder, screen and coordinator starts, including in batches. Pass the Orca executable resolved by the installed Orca skill. The helper reads the default model and effort from the routing table. For example:
+
+```sh
+~/.agents/skills/delivery/scripts/small-dispatch.py build --orca "$orca_cli" -- --run "$run_id" --worktree "$worktree" --spec "$build_spec"
+~/.agents/skills/delivery/scripts/small-dispatch.py screen --orca "$orca_cli" -- --run "$run_id" --worktree "$worktree" --spec "$review_spec"
+```
+
+Select a Claude builder with `--builder claude`. For a full review, delegated coordinator, fallback or owner-selected override, record a one-line reason in the issue and pass it with `--reason`, followed by the explicit Orca route after `--`. The existing CLI selection and independent review rules apply.
 
 ## Cross-CLI review with Orca
 

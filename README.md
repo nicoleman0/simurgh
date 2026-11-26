@@ -11,7 +11,7 @@ The name comes from the Persian mythical bird. In Attar's *Conference of the Bir
 - **Reviewers report, builders fix.** After a fix, the coordinator checks each finding against the fixed revision before merging.
 - **Every worker gets an explicit model and effort.** [`routing.md`](skills/delivery/routing.md) maps role and size to a model, so cheap models do cheap work.
 - **The coordinator stays thin.** Workers read code, build and test. They write full reports to disk and send a short summary back, which keeps the coordinator's context small.
-- **Unattended batches.** [`batch.md`](skills/delivery/batch.md) runs a queue of issues, one fresh coordinator per issue, with a preflight check and a verified merge gate between them.
+- **Unattended batches.** [`batch.md`](skills/delivery/batch.md) runs a queue of issues, issue-specific worktrees, with a preflight check and a verified merge gate between them.
 
 ## Contents
 

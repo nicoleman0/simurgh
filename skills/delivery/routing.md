@@ -28,7 +28,7 @@ Model and effort per role and issue size. Values started from Switchyard's routi
 
 OpenCode runs on the OpenCode Go subscription, a separate quota from Claude and Codex. Orca can't set its effort; pass `--model` only. Go's paid models share one allowance; Qwen4 Max costs about 14 times as much per request as GLM-5.3 Flash, so keep it for the fallback rows.
 
-- **Size**: `small` is one bounded change with an obvious check; `large` crosses modules, touches storage, permissions or recovery, or needs design; everything else is `medium`.
+- **Size**: Size by the consequence of failure and the evidence needed. A bounded change with an obvious check is `small`, including copy, labels and presentation across several components. Verify affected screens, keyboard behavior and accessible names. Use `large` for consequential changes to persisted data, permissions, recovery or release credentials, or designs with comparable risk. Use `medium` for the rest.
 - Size follow-up tasks (review fixes, re-reviews, evidence) by the task, not the issue, and cap them at `medium`. A list of findings is bounded work even on a `large` issue.
 - For a Codex review fix, use the review-fix rows. A specified correction with a direct check is small. A bounded correction that requires interpreting sources or reconciling behavior across cases is medium. Use the escalation row when the worker identifies a technical decision it cannot resolve. Include that decision in the handoff.
 - In `bmad-code-review` for a `large` issue, only the lead reviewer uses the routing row; its parallel reviewers run on sonnet (medium).
