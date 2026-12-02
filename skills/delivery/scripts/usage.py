@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Token use per session for one issue, across Codex, Claude and OpenCode.
+"""Token use per session for one issue, across Codex and Claude.
 
 Each session belongs to the first issue ID in its working directory, else the
 first one in its first few user messages. A subagent or Codex child thread with
@@ -11,7 +11,6 @@ import glob
 import json
 import os
 import re
-import sqlite3
 import time
 
 FIRST_MESSAGES = 5
@@ -89,25 +88,6 @@ def claude(path, prefix):
                 start=(start or '')[:16], input=total, fresh=fresh, output=out)
 
 
-def opencode(home, since, prefix):
-    db = f'{home}/.local/share/opencode/opencode.db'
-    if not os.path.exists(db):
-        return []
-    con = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
-    q = """select id, parent_id, directory, title, json_extract(model, '$.id'), time_created,
-                  tokens_input, tokens_cache_read, tokens_cache_write, tokens_output
-           from session_v2 where time_created >= ?"""
-    rows = []
-    for sid, parent, d, title, model, t, i, rd, wr, o in con.execute(q, (int(since * 1000),)):
-        total = (i or 0) + (rd or 0) + (wr or 0)
-        if total:
-            rows.append(dict(id=sid, parent=parent, cli='opencode', model=model or '',
-                             issue=issue_of(d or '', [title or ''], prefix),
-                             start=time.strftime('%Y-%m-%dT%H:%M', time.gmtime(t / 1000)),
-                             input=total, fresh=(i or 0) + (wr or 0), output=o or 0))
-    return rows
-
-
 def handoffs(session):
     import csv
     import sys
@@ -171,7 +151,6 @@ def main():
     sources = [(codex, f) for f in glob.glob(f'{home}/.codex/sessions/**/rollout-*.jsonl', recursive=True)]
     sources += [(claude, f) for f in glob.glob(f'{home}/.claude/projects/**/*.jsonl', recursive=True)]
     rows = [r for fn, f in sources if os.path.getmtime(f) >= since for r in [fn(f, prefix)] if r]
-    rows += opencode(home, since, prefix)
     if not rows:
         raise SystemExit(f'no transcripts in the last {a.days} days')
 

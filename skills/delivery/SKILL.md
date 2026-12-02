@@ -34,13 +34,13 @@ For multi-issue runs, use the [unattended batch procedure](batch.md).
 
 ## Flow
 
-1. **Pick up.** Take a Todo issue that meets the issue rules above; if not, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Move it to In Progress and record the chat and worktree on the issue. Unless the owner already said, ask which CLIs (Codex, Claude, OpenCode) have usage headroom (Orca's usage view; it warns at 80%) and name the fallback builder and reviewer now, not when one runs out.
+1. **Pick up.** Take a Todo issue that meets the issue rules above; if not, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Move it to In Progress and record the chat and worktree on the issue. Unless the owner already said, ask which CLIs (Codex and Claude) have usage headroom (Orca's usage view; it warns at 80%).
 2. **Design**, only when interfaces or ownership are unclear: `bmad-agent-architect`, `pstack-architect`. Skip for small fixes.
 3. **Build** as an Orca worker in the issue's own Orca worktree (`orca worktree create --linear-issue <ID>`), never as an in-process subagent: `bmad-agent-dev` / `bmad-build`. Build the smallest useful end-to-end slice. Use `pstack-tdd` only when asked or when there is an obvious cheap test target.
-4. **Review** with the other CLI: Codex-built work gets a Claude reviewer, and the reverse. If that CLI is out of usage, use OpenCode ([routing.md](routing.md) has the fallback order). Start it as an Orca worker (`orchestration` skill). The reviewer reports findings and does not fix them; the builder fixes.
-   - `small`: a screen first, on the OpenCode review-screen row. It reads the diff against the acceptance criteria and reports findings or "clean". Start the full `medium` review only when it reports findings or doubts.
+4. **Review** with the other CLI: Codex-built work gets a Claude reviewer, and the reverse. If the independent reviewer is unavailable, hold the review until capacity returns. Start it as an Orca worker (`orchestration` skill). The reviewer reports findings and does not fix them; the builder fixes.
+   - `small`: a screen first, using the other CLI’s small reviewer row. It reads the diff against the acceptance criteria and reports findings or "clean". Start the full `medium` review only when it reports findings or doubts.
    - `medium`: one reviewer, no subagents. It uses `pstack-interrogate` and checks the diff against the issue's acceptance criteria, plus `pstack-blast-radius` for risky diffs.
-   - `large`: the full `bmad-code-review`. Its parallel reviewers run on sonnet; only the lead uses the routing model. OpenCode has no BMAD skills: an OpenCode reviewer uses `pstack-interrogate` and `pstack-blast-radius` instead, and an OpenCode builder works from the spec without `bmad-build`.
+   - `large`: the full `bmad-code-review`. Its parallel reviewers run on sonnet; only the lead uses the routing model.
    - Before handing back a review fix, the fix worker runs the project lint checks that apply to the changed code and exercises each failure path the fix adds or changes. Report the commands, revision and results, including any path that could not be tested and why.
    - After a fix, the coordinator checks each finding against the fixed revision using the original reproduction or another direct check. A passing regression test, a wording check against its source, or a clean lint run usually closes the corresponding finding.
    - For an issue of any size, bring back an independent reviewer when the fix changes a consequential mechanism (for example, which records a deletion query selects) or the available evidence leaves the outcome uncertain. Route this as a focused `medium` review. Give the reviewer the findings, the diff since review, the check results and the remaining question. Required CI must pass before merge.
@@ -63,9 +63,8 @@ When the user asks to wrap up, clean up the issue worktree, or start fresh, foll
 | Coordinator | the one talking to the owner | this skill, `orchestration` |
 | PM / spec | either | `bmad-agent-pm`, `bmad-spec`, `bmad-create-epics-and-stories` |
 | Architect | either | `bmad-agent-architect`, `pstack-architect` |
-| Builder | Codex; Claude, then OpenCode as fallback | `bmad-agent-dev`, `bmad-build`, `pstack-tdd` |
-| Reviewer | the CLI that did not build; OpenCode as fallback | `pstack-interrogate`, `pstack-blast-radius`; `bmad-code-review` for `large` |
-| Review screen, side tasks | OpenCode | none needed |
+| Builder | Codex or Claude | `bmad-agent-dev`, `bmad-build`, `pstack-tdd` |
+| Reviewer | the CLI that did not build | `pstack-interrogate`, `pstack-blast-radius`; `bmad-code-review` for `large` |
 
 ## Coordinator
 
@@ -104,8 +103,6 @@ orca orchestration run-create --objective "<ISSUE-ID>: review"
 orca orchestration task-create --spec "Review branch <branch> for <ISSUE-ID> against these acceptance criteria: <criteria>. Use pstack-interrogate. Do not start subagents. Report findings only."
 # large: "... Use bmad-code-review. Start its parallel reviewers with model sonnet, effort medium. Report findings only." --task-title "<ISSUE-ID> review"
 orca orchestration worker-start --task <taskId> --worktree current --agent claude --model <routing model> --effort <routing effort>
-# OpenCode: existing worktree only, no --effort
-orca orchestration worker-start --task <taskId> --worktree current --agent opencode --model <routing model>
 ```
 
 End the turn after starting the worker. On wake, run `orca orchestration check --run <runId>` and handle every message.

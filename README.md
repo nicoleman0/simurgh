@@ -1,12 +1,12 @@
 # Simurgh
 
-Agent skills for taking a Linear issue to a merged pull request with several coding CLIs working together. Claude Code, Codex and OpenCode share one process: a thin coordinator sizes the issue, dispatches builders and reviewers as separate workers, and merges only after independent review and passing checks.
+Agent skills for taking a Linear issue to a merged pull request with several coding CLIs working together. Claude Code and Codex share one process: a thin coordinator sizes the issue, dispatches builders and reviewers as separate workers, and merges only after independent review and passing checks.
 
 The name comes from the Persian mythical bird. In Attar's *Conference of the Birds*, thirty birds (*si murgh*) make the journey and find that together they are the Simurgh.
 
 ## How it works
 
-- **The builder never reviews its own work.** Codex-built changes get a Claude reviewer, and the reverse. OpenCode is the fallback when a CLI is out of usage.
+- **The builder never reviews its own work.** Codex-built changes get a Claude reviewer, and the reverse.
 - **Review scales with issue size.** Small issues get a cheap screen first. Medium issues get one reviewer. Large issues get a parallel multi-reviewer pass.
 - **Reviewers report, builders fix.** After a fix, the coordinator checks each finding against the fixed revision before merging.
 - **Every worker gets an explicit model and effort.** [`routing.md`](skills/delivery/routing.md) maps role and size to a model, so cheap models do cheap work.
@@ -22,13 +22,13 @@ The name comes from the Persian mythical bird. In Attar's *Conference of the Bir
 | [`skills/delivery/batch.md`](skills/delivery/batch.md) | Unattended multi-issue runs. |
 | [`skills/delivery/wrap-up.md`](skills/delivery/wrap-up.md) | Closing a session: handoff, worktree cleanup, reporting the real end state. |
 | [`skills/delivery/scripts/github-delivery.sh`](skills/delivery/scripts/github-delivery.sh) | Preflight and pinned-SHA push for a feature branch. |
-| [`skills/delivery/scripts/usage.py`](skills/delivery/scripts/usage.py) | Token use per issue across Codex, Claude and OpenCode, read from local transcripts. |
+| [`skills/delivery/scripts/usage.py`](skills/delivery/scripts/usage.py) | Token use per issue across Codex and Claude, read from local transcripts. |
 | [`skills/progress-update`](skills/progress-update/SKILL.md) | A one-sentence summary plus a status table. |
-| [`rules/sync.sh`](rules/sync.sh) | Builds Codex and OpenCode `AGENTS.md` files from `~/.claude/CLAUDE.md`, so all three CLIs follow the same rules. |
+| [`rules/sync.sh`](rules/sync.sh) | Builds the Codex `AGENTS.md` file from `~/.claude/CLAUDE.md`, so both CLIs follow the same rules. |
 
 ## Requirements
 
-- At least two of [Claude Code](https://docs.claude.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex) and [OpenCode](https://opencode.ai). Cross-review needs two.
+- [Claude Code](https://docs.claude.com/en/docs/claude-code) and [Codex CLI](https://github.com/openai/codex). Cross-review needs two.
 - [Orca](https://github.com/stablyai/orca) with orchestration enabled (Settings, Experimental). It runs the workers in their own worktrees.
 - [Linear](https://linear.app) for issues, and the GitHub CLI (`gh`) for PRs.
 - Optional, referenced by the skills: [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) roles, pstack review skills, and [Engram](https://github.com/Gentleman-Programming/engram) memory. Without them, swap in your own review and planning skills.
@@ -48,7 +48,7 @@ ln -s ~/.agents/skills/delivery ~/.claude/skills/delivery
 ln -s ~/.agents/skills/progress-update ~/.claude/skills/progress-update
 ```
 
-To share rules across CLIs, add a `<!-- tool-specific -->` line to `~/.claude/CLAUDE.md`. Everything above it is copied to Codex and OpenCode. Then run:
+To share rules across CLIs, add a `<!-- tool-specific -->` line to `~/.claude/CLAUDE.md`. Everything above it is copied to Codex. Then run:
 
 ```bash
 ~/.agents/rules/sync.sh

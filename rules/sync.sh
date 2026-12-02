@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Codex and OpenCode rules from ~/.claude/CLAUDE.md (the source you edit).
+# Builds Codex rules from ~/.claude/CLAUDE.md (the source you edit).
 # Lives in ~/dev/agent-workflow; ~/.agents/rules is a symlink to it.
 # Shared part = everything above the "<!-- tool-specific" marker; each tool appends its own tail.
 set -euo pipefail
@@ -15,4 +15,3 @@ build() {
   echo "wrote $2"
 }
 build codex ~/.codex/AGENTS.md
-build opencode ~/.config/opencode/AGENTS.md
