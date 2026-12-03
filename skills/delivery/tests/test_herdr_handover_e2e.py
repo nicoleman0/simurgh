@@ -139,6 +139,9 @@ def codex_fixture(root, arguments):
 
 def claude_fixture(root, arguments):
     prompt = arguments[-1]
+    if "never starts" in prompt:
+        report_status("blocked", "claude-code")
+        time.sleep(300)
     report_status("working", "claude-code")
     commands = [shlex.split(line) for line in prompt.splitlines() if "herdr-run.py" in line]
     finish, notify = commands
@@ -156,10 +159,12 @@ def claude_fixture(root, arguments):
     subprocess.run([values.get(part, part) for part in notify], check=True)
     report_status("done", "claude-code")
     for _ in messages():
-        pass
+        report_status("working", "claude-code")
+        time.sleep(0.5)
+        report_status("done", "claude-code")
 
 
-class HerdrHandoverTest(IsolatedCoreTest):
+class FixtureTest(IsolatedCoreTest):
     def setUp(self):
         super().setUp()
         for command in ("claude", "codex"):
@@ -266,8 +271,8 @@ class HerdrHandoverTest(IsolatedCoreTest):
         self.phase("due")
         return json.loads(started["out"])
 
-    # Tests
 
+class HerdrHandoverTest(FixtureTest):
     def test_transfers_once_at_a_settled_boundary_and_rearms_the_successor(self):
         self.arm()
         again, = self.tell(self.owner, self.arm_command())
@@ -464,6 +469,89 @@ class HerdrHandoverTest(IsolatedCoreTest):
         self.assertEqual(json.loads(again["out"])["name"], "syl-163-reviewer-2")
         self.assertEqual(json.loads(shortcut["out"])["name"], "syl-164-reviewer")
         self.assertIn("SYL-164-screen-1", [entry["key"] for entry in self.coordination()["workers"]])
+
+
+class WorkerCleanupTest(FixtureTest):
+    notes = True
+
+    def run_worker(self, *args):
+        return json.loads(self.run_command(
+            sys.executable, SCRIPTS / "herdr-run.py", "--state", self.workers, "--hc", self.core, *args))
+
+    def start(self, key, *extra):
+        command = self.start_command(key)
+        return json.loads(self.run_command(*command, "--parent", self.owner, *extra))
+
+    def settle(self, key):
+        self.finish_worker(key)
+        self.until(lambda: (self.hc("get", self.record(key)["terminal_id"])["status"] or {}).get("state") == "done", f"{key} done")
+
+    def record(self, key):
+        return json.loads((self.workers / f"{key}.json").read_text())
+
+    def terminal_exists(self, key):
+        address = self.record(key)["terminal_id"]
+        return address in [item["address"] for item in self.hc("ls", "--all")["terminals"]]
+
+    def completed(self, *keys):
+        for key in keys:
+            self.start(key)
+            self.settle(key)
+
+    def test_fix_startup_releases_only_what_it_replaces(self):
+        self.completed("ENG-9-build-1", "ENG-9-review-1", "ENG-9-review-2", "ENG-9-review-3", "ENG-10-build-1")
+        self.start("ENG-9-review-4")  # Active, with no result.
+        self.run_worker("keep", "ENG-9-review-2", "--reason", "rechecks the fix")
+        self.hc("send", self.record("ENG-9-review-3")["terminal_id"], "Follow up")
+        self.until(lambda: self.hc("get", self.record("ENG-9-review-3")["terminal_id"])["turn"] == 2, "follow-up turn")
+        reports = {key: self.record(key)["result"]["report"] for key in ("ENG-9-build-1", "ENG-9-review-1")}
+
+        fix = self.start("ENG-9-fix-1")
+        outcomes = fix["superseded"]
+        self.assertEqual({key for key, outcome in outcomes.items() if outcome == "released"}, set(reports))
+        self.assertEqual(outcomes["ENG-9-review-2"], "kept: rechecks the fix")
+        self.assertIn("follow-up", outcomes["ENG-9-review-3"])
+        self.assertIn("no recorded result", outcomes["ENG-9-review-4"])
+        self.assertNotIn("ENG-10-build-1", outcomes)
+        for key, report in reports.items():
+            self.assertFalse(self.terminal_exists(key))
+            self.assertEqual(Path(report).read_text(), f"{key} report\n")
+            self.assertEqual(self.run_worker("status", key)["phase"], "released")
+        for key in ("ENG-9-review-2", "ENG-9-review-3", "ENG-9-review-4", "ENG-10-build-1", "ENG-9-fix-1"):
+            self.assertTrue(self.terminal_exists(key), key)
+
+        # Collecting a later completion finishes the cleanup that was still owed.
+        self.settle("ENG-9-review-4")
+        self.settle("ENG-9-fix-1")
+        self.run_worker("collect", "ENG-9-fix-1")
+        self.assertTrue(self.terminal_exists("ENG-9-review-4"), "it reported after the fix was dispatched")
+
+        accepted = self.run_worker("accept", "ENG-9", "--worktree", self.repo)
+        self.assertEqual(accepted["kept"], ["ENG-9-review-2"])
+        self.run_worker("keep", "ENG-9-review-2")
+        self.assertEqual(self.run_worker("accept", "ENG-9", "--worktree", self.repo)["kept"], [])
+        self.assertTrue(self.terminal_exists("ENG-10-build-1"))
+        self.assertFalse(any("exited" in e.get("message", "") for e in self.log(self.owner)), "cleanup woke the coordinator")
+
+    def test_fix_that_never_starts_releases_nothing(self):
+        self.completed("ENG-9-build-1", "ENG-9-review-1")
+        command = self.start_command("ENG-9-fix-1")
+        (self.root / "spec.md").write_text("This one never starts.\n")
+        fix = json.loads(self.run_command(*command, "--parent", self.owner, timeout=90))
+        self.assertIn("startup is not confirmed", fix["superseded"]["ENG-9-fix-1"])
+        self.assertTrue(self.terminal_exists("ENG-9-build-1") and self.terminal_exists("ENG-9-review-1"))
+        # A fresh fix worker recovers, and only then are they released.
+        replacement = self.start("ENG-9-fix-2")
+        self.assertEqual(replacement["superseded"]["ENG-9-build-1"], "released")
+        self.assertEqual(replacement["superseded"]["ENG-9-review-1"], "released")
+        self.assertTrue(self.terminal_exists("ENG-9-fix-1"))
+
+    def test_changed_report_blocks_release(self):
+        self.completed("ENG-9-build-1")
+        Path(self.record("ENG-9-build-1")["result"]["report"]).unlink()
+        accepted = self.run_worker("accept", "ENG-9", "--worktree", self.repo)
+        self.assertIn("missing or changed", accepted["workers"]["ENG-9-build-1"])
+        self.assertTrue(self.terminal_exists("ENG-9-build-1"))
 
 
 if __name__ == "__main__":

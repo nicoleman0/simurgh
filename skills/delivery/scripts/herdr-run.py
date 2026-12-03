@@ -16,11 +16,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 HANDOVER = Path(__file__).resolve().with_name("herdr-handover.py")
 ISSUE_KEY = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)-([A-Za-z][A-Za-z-]*?)(?:-[0-9]+)?")
 ROLE_NAMES = {"build": "builder", "review": "reviewer", "screen": "reviewer", "fix": "fixer"}
+STARTUP_SECONDS = 40
 
 
 class RunError(Exception):
@@ -33,9 +35,10 @@ class CoreError(RunError):
         self.kind = kind
 
 
-def hc(binary, *args, timeout=30):
+def hc(binary, *args, timeout=30, caller=None):
+    env = {**os.environ, "HC_TERMINAL_ID": caller} if caller else None
     try:
-        call = subprocess.run([binary, args[0], "--json", *args[1:]], capture_output=True, text=True, timeout=timeout)
+        call = subprocess.run([binary, args[0], "--json", *args[1:]], capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
         raise CoreError(args[0], "timeout", "command timed out; check the same attempt before retrying") from exc
     if call.returncode:
@@ -74,7 +77,7 @@ def executable(command):
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def atomic_write(path, data):
@@ -103,10 +106,19 @@ def handover(binary, *args):
     return json.loads(call.stdout)
 
 
+def ownership(key):
+    """Read the issue and role from a key such as ENG-123-build-1."""
+    match = ISSUE_KEY.fullmatch(key)
+    if match is None:
+        return None, None
+    role = match[2].lower()
+    return match[1], ROLE_NAMES.get(role, role)
+
+
 def visible_names(worktree, key, attempt):
-    issue = ISSUE_KEY.fullmatch(key)
+    issue, role = ownership(key)
     if issue:
-        label = f"{issue[1]}-{ROLE_NAMES.get(issue[2].lower(), issue[2])}"
+        label = f"{issue}-{role}"
     else:
         common = git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
         # A linked worktree's folder is named for its task, so use the main checkout's.
@@ -201,6 +213,45 @@ class WorkerRun:
         return public
 
     def start(self, args):
+        started = self.dispatch(args)
+        if started.get("role") == "fixer" and started.get("supersedes") == "pending":
+            self.await_startup(started)
+            started["superseded"] = self.clean_superseded()
+        return started
+
+    def await_startup(self, started):
+        deadline = time.monotonic() + STARTUP_SECONDS
+        while started["terminal_id"] and time.monotonic() < deadline:
+            observed = terminal(self.binary, started["terminal_id"])
+            if observed is None or observed.get("state") != "live" or self.has_started(observed):
+                return
+            time.sleep(0.5)
+
+    @staticmethod
+    def has_started(observed):
+        # A launch receipt or a blocked trust prompt does not show that the task began.
+        return (observed.get("status") or {}).get("state") == "working" or observed.get("turn", 0) > 0
+
+    def clean_superseded(self):
+        """Release what this fix worker replaces, once it is known to have started."""
+        with self.locked():
+            record = self.read()
+            if record.get("supersedes") != "pending":
+                return {}
+            observed = self.observe(record)
+            if record["result"] is None and (observed is None or observed.get("state") != "live" or not self.has_started(observed)):
+                return {self.key: "kept everything because startup is not confirmed"}
+        outcomes = clean_issue(self.state_dir, self.binary, record["issue"], record["worktree"],
+                               skip=self.key, before=record["created_at"])
+        with self.locked():
+            record = self.read()
+            # Keep the entry open while something it replaces could still settle.
+            if not any(outcome.startswith(RETRYABLE) for outcome in outcomes.values()):
+                record["supersedes"] = "cleaned"
+                self.save(record)
+        return outcomes
+
+    def dispatch(self, args):
         if args.codex_state_write and (args.agent != "codex" or self.state_dir.name != "workers"
                                        or self.supplied_dir.is_symlink()):
             raise RunError("--codex-state-write requires Codex and a dedicated workers directory that is not a symlink")
@@ -225,6 +276,7 @@ class WorkerRun:
                 raise RunError("Supply a model ID and a lowercase effort level from the routing table")
             if args.codex_state_write:
                 self.check_codex_state_dir()
+            issue, role = ownership(self.key)
             coordination = None
             if os.environ.get("CODEX_THREAD_ID") and not args.unarmed:
                 claim = handover(self.binary, "register", self.state_dir, self.key, *(["--parent", target] if target else []))
@@ -239,6 +291,7 @@ class WorkerRun:
             agent = executable(args.agent)
             record = {
                 **values, "key": self.key, "name": None, "parent": parent, "coordination": coordination,
+                "issue": issue, "role": role, "keep": None, "supersedes": "pending" if role == "fixer" else None,
                 "attempt": secrets.token_hex(16), "token": secrets.token_hex(32), "created_at": now(),
                 "terminal_id": None, "phase": "starting", "result": None,
             }
@@ -325,6 +378,51 @@ class WorkerRun:
             except CoreError as exc:
                 return {**self.view(record), "terminal_error": str(exc)}
 
+    def collect(self):
+        """Read the recorded result and finish any cleanup this worker still owes."""
+        require_coordinator(self.binary)
+        outcomes = self.clean_superseded()
+        return {**self.status(), **({"superseded": outcomes} if outcomes else {})}
+
+    def keep(self, reason):
+        require_coordinator(self.binary)
+        with self.locked():
+            record = self.read()
+            record["keep"] = reason
+            self.save(record)
+            return self.view(record)
+
+    def release_if_settled(self, issue, worktree, before=None):
+        """Release this worker only if nothing can still need it. Otherwise say why it stays."""
+        with self.locked():
+            record = self.read()
+            if record.get("issue") != issue or record["worktree"] != worktree or record["phase"] == "released":
+                return None
+            if record.get("keep"):
+                return f"kept: {record['keep']}"
+            result = record["result"]
+            if result is None:
+                return NO_RESULT
+            if before and result["outcome"] == "blocked":
+                return "kept: its result is blocked"
+            if before and result["recorded_at"] > before:
+                return "kept: it finished after the fix worker was dispatched"
+            self.check_result(record)
+            observed = self.observe(record)
+            if observed is None and record["phase"] != "releasing":
+                return "kept: its terminal cannot be found"
+            if observed is not None and observed.get("state") == "live":
+                if (observed.get("status") or {}).get("state") not in {"idle", "done"}:
+                    return BUSY
+                # The turn that recorded the result ends once. Another turn is a follow-up with no recorded result.
+                if before and observed.get("turn", 0) > record["result_turn"] + 1:
+                    return "kept: it had a follow-up after its result"
+            try:
+                self.release_terminal(record, observed)
+            except RunError as exc:
+                return f"{STOPPING}: {exc}"
+            return "released"
+
     def report_path(self):
         return self.state_dir / f"{self.key}.report.md"
 
@@ -366,6 +464,7 @@ class WorkerRun:
                     raise RunError(f"Worker {self.key} already recorded a different result; use a new attempt key")
                 return self.view(record, observed)
             atomic_write(snapshot, report)
+            record["result_turn"] = observed.get("turn", 0)
             record.update(result={**result, "recorded_at": now()}, phase="completed")
             self.save(record)
             return self.view(record, observed)
@@ -394,8 +493,7 @@ class WorkerRun:
         return {**self.status(), "wait": observed}
 
     def release(self):
-        if os.environ.get("CODEX_THREAD_ID"):
-            handover(self.binary, "check")
+        require_coordinator(self.binary)
         with self.locked():
             record = self.read()
             if record["phase"] == "released":
@@ -403,18 +501,54 @@ class WorkerRun:
             observed = self.observe(record)
             if observed is None and record["phase"] != "releasing":
                 raise RunError(f"Cannot confirm worker {self.key}; check the same Core with hc ls --all before release")
-            record.update(phase="releasing")
-            self.save(record)
-            if observed is not None and observed.get("state") == "live":
-                hc(self.binary, "kill", record["terminal_id"])
-                observed = self.observe(record)
-            if observed is not None:
-                if observed.get("state") != "finished":
-                    raise RunError(f"Terminal {record['terminal_id']} is still stopping; retry release {self.key}")
-                hc(self.binary, "rm", record["terminal_id"])
-            record.update(phase="released", released_at=now())
-            self.save(record)
+            self.release_terminal(record, observed)
             return self.view(record)
+
+    def release_terminal(self, record, observed):
+        record.update(phase="releasing")
+        self.save(record)
+        # Core tells the parent about an exit unless the parent itself ended the program.
+        if observed is not None and observed.get("state") == "live":
+            hc(self.binary, "kill", record["terminal_id"], caller=record["parent"])
+            observed = self.observe(record)
+        if observed is not None:
+            if observed.get("state") != "finished":
+                raise RunError(f"Terminal {record['terminal_id']} is still stopping; retry release {self.key}")
+            hc(self.binary, "rm", record["terminal_id"], caller=record["parent"])
+        record.update(phase="released", released_at=now())
+        self.save(record)
+
+
+NO_RESULT = "kept: it has no recorded result"
+BUSY = "kept: it is still active"
+STOPPING = "kept: it is still stopping"
+RETRYABLE = (NO_RESULT, BUSY, STOPPING)
+
+
+def require_coordinator(binary):
+    if os.environ.get("CODEX_THREAD_ID"):
+        handover(binary, "check")
+
+
+def clean_issue(state_dir, binary, issue, worktree, skip=None, before=None):
+    outcomes = {}
+    for path in sorted(state_dir.resolve().glob("*.json")):
+        if path.stem == skip:
+            continue
+        try:
+            outcome = WorkerRun(state_dir, path.stem, binary).release_if_settled(issue, str(worktree), before)
+        except (RunError, OSError, ValueError, KeyError) as exc:
+            outcome = f"kept: {exc}"
+        if outcome is not None:
+            outcomes[path.stem] = outcome
+    return outcomes
+
+
+def accept(state_dir, binary, issue, worktree):
+    """Close an accepted issue's settled workers."""
+    require_coordinator(binary)
+    outcomes = clean_issue(state_dir, binary, issue, worktree.resolve())
+    return {"issue": issue, "workers": outcomes, "kept": sorted(key for key, outcome in outcomes.items() if outcome != "released")}
 
 
 def main():
@@ -422,7 +556,7 @@ def main():
     parser.add_argument("--state", required=True, type=Path, help="Private state directory shared by coordinators and workers")
     parser.add_argument("--hc", default="hc", help="Herdr Core executable")
     actions = parser.add_subparsers(dest="action", required=True)
-    for action in ("start", "status", "finish", "notify", "wait", "release"):
+    for action in ("start", "status", "finish", "notify", "wait", "collect", "keep", "release"):
         command = actions.add_parser(action)
         command.add_argument("key", help="Unique worker attempt key")
     start = actions.choices["start"]
@@ -439,6 +573,10 @@ def main():
     finish.add_argument("--outcome", choices=("passed", "findings", "blocked"), required=True)
     finish.add_argument("--revision", required=True)
     finish.add_argument("--report", type=Path, required=True)
+    actions.choices["keep"].add_argument("--reason", help="Why this worker is still needed; omit to let cleanup release it")
+    accepted = actions.add_parser("accept", help="release an accepted issue's settled workers")
+    accepted.add_argument("key", metavar="ISSUE")
+    accepted.add_argument("--worktree", type=Path, required=True)
     actions.choices["notify"].add_argument("summary")
     actions.choices["wait"].add_argument("--timeout", type=int, default=45)
     args = parser.parse_args()
@@ -448,7 +586,11 @@ def main():
         parser.error("--timeout must be at least one second")
     try:
         run = WorkerRun(args.state, args.key, executable(args.hc))
-        if args.action in {"start", "finish"}:
+        if args.action == "accept":
+            output = accept(args.state, run.binary, args.key, args.worktree)
+        elif args.action == "keep":
+            output = run.keep(args.reason)
+        elif args.action in {"start", "finish"}:
             output = getattr(run, args.action)(args)
         elif args.action == "notify":
             output = run.notify(args.summary)

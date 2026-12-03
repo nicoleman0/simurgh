@@ -239,7 +239,17 @@ def close(args, path, state):
     state["claim"] = None
     state["review"] = None
     write_state(path, state)
-    return current(state)
+    return {**current(state), "cleanup": clean_up(args, review)}
+
+
+def clean_up(args, review):
+    # The merge is already recorded, so a cleanup problem is reported and can be rerun.
+    core_option = ["--hc", args.hc] if args.hc else []
+    try:
+        return json.loads(run(sys.executable, str(RUNNER), "--state", review["run_state"], *core_option,
+                              "accept", review["issue"], "--worktree", review["worktree"], timeout=120))
+    except (BatchError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {"error": str(exc), "retry": f"herdr-run.py accept {review['issue']}"}
 
 
 def parse_args():
@@ -271,6 +281,7 @@ def parse_args():
     finish = commands.add_parser("close", help="verify the hosted merge and advance the queue")
     finish.add_argument("--issue", required=True)
     finish.add_argument("--pr", type=int, required=True)
+    finish.add_argument("--hc", help="Herdr Core executable used by herdr-run.py")
     finish.add_argument("--issue-status", choices=("Done",), required=True, help="status verified in Linear")
     return parser.parse_args()
 

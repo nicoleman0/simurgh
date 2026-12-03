@@ -35,8 +35,10 @@ class HerdrBatchTest(unittest.TestCase):
         (self.root / "herdr-run.py").write_text(
             "from pathlib import Path\n"
             "import sys\n"
-            "_, flag, state, action, key = sys.argv\n"
-            "assert (flag, action) == ('--state', 'status')\n"
+            "_, flag, state, action, key, *rest = sys.argv\n"
+            "assert flag == '--state' and action in ('status', 'accept')\n"
+            "if action == 'accept':\n"
+            "    sys.exit('fixture cleanup failed')\n"
             "print((Path(state) / (key + '.json')).read_text())\n"
         )
         self.pr_file = self.root / "pr.json"
@@ -138,6 +140,8 @@ class HerdrBatchTest(unittest.TestCase):
         })
         self.hosted_pr()
         next_issue = json.loads(self.close())
+        # A cleanup problem is reported without undoing the recorded merge.
+        self.assertIn("fixture cleanup failed", next_issue.pop("cleanup")["error"])
         self.assertEqual(next_issue, self.current())
         self.assertEqual(next_issue, {"issue": "ENG-3", "position": 2, "count": 2, "claim": None, "review": None})
         self.close(error="Current issue: ENG-3")

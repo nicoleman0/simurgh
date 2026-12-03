@@ -12,6 +12,8 @@ from uuid import uuid4
 
 @unittest.skipUnless(os.environ.get("SIMURGH_HC"), "Set SIMURGH_HC to run with real Herdr Core")
 class IsolatedCoreTest(unittest.TestCase):
+    notes = False  # Whether Core tells parents when a child exits.
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="sd-e2e-", dir="/tmp")
         self.addCleanup(scratch.cleanup)
@@ -29,7 +31,7 @@ class IsolatedCoreTest(unittest.TestCase):
             self.env[f"XDG_{kind}"] = str(directory)
         config = Path(self.env["XDG_CONFIG_HOME"]) / "herdr-core"
         config.mkdir()
-        (config / "config.toml").write_text("notes = false\n", encoding="utf-8")
+        (config / "config.toml").write_text(f"notes = {str(self.notes).lower()}\n", encoding="utf-8")
         self.bin_path = self.root / "bin"
         self.bin_path.mkdir()
         self.env.update(
@@ -51,8 +53,8 @@ class IsolatedCoreTest(unittest.TestCase):
         if self.socket.exists():
             self.hc("server", "stop")
 
-    def run_command(self, *args, cwd=None, reject=None):
-        result = subprocess.run(args, cwd=cwd, env=self.env, capture_output=True, text=True, timeout=40)
+    def run_command(self, *args, cwd=None, reject=None, timeout=40):
+        result = subprocess.run(args, cwd=cwd, env=self.env, capture_output=True, text=True, timeout=timeout)
         if reject:
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn(reject, result.stderr)

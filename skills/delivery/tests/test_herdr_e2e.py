@@ -277,7 +277,7 @@ class HerdrDeliveryTest(IsolatedCoreTest):
                     "gh", "pr", "create", "--repo", REPOSITORY, "--head", branch, "--base", "main", "--title", issue,
                 )
                 self.run_command("fixture-linear", "set", issue, "In Review")
-                close = ("close", "--issue", issue, "--pr", number, "--issue-status", "Done")
+                close = ("close", "--issue", issue, "--pr", number, "--issue-status", "Done", "--hc", self.core)
                 self.batch(*close, reject="MERGED")
                 checks = self.run_command("gh", "pr", "checks", number, "--required", "--watch")
                 self.assertIn("fixture-check\tpass", checks)
@@ -309,7 +309,8 @@ class HerdrDeliveryTest(IsolatedCoreTest):
                 merges.append(hosted["mergeCommit"]["oid"])
                 self.run_command("fixture-linear", "set", issue, "Done")
                 self.assertEqual(self.run_command("fixture-linear", "get", issue), "Done")
-                self.batch(*close)
+                closed = json.loads(self.batch(*close))
+                self.assertEqual(closed["cleanup"]["workers"], dict.fromkeys(workers, "released"))
                 self.assertIsNone(json.loads(self.batch("current"))["claim"])
                 for key in workers:
                     self.assertEqual(self.runner("release", key)["phase"], "released")

@@ -62,9 +62,25 @@ To enable a coordinator that is already running, have that session run `arm` wit
 - For a fix or recheck, send the existing worker its next task with `hc send --wait --timeout 45 ID "$followup_spec"`. If the send times out or delivery is unclear, read the terminal before resending. Keep the builder available through review.
 - After interruption, look up the known IDs with `hc get ID` and inspect any missing receipt with `hc ls --all`. Use explicit IDs for follow-ups and recovery when the original coordinator is gone.
 
+## Automatic pane cleanup
+
+The runner closes worker panes it no longer needs. It reads the issue and role from the key, such as `ENG-123-fix-1`, and only touches tracked workers of the same issue, worktree and state directory.
+
+- **When a fix starts.** Once a fix worker has visibly started, the runner releases that issue's earlier builders, reviewers and fixers.
+- **What stays.** A worker stays if it is active, has no recorded result, reported `blocked`, finished after the fix was dispatched, had a follow-up after its result, has a changed or missing report, or is marked `keep`. If the fix never visibly starts, everything stays.
+- **At acceptance.** `herdr-batch.py close` releases the issue's settled workers. For an issue outside a batch, run `accept` once after the merge is verified.
+- **Before a follow-up.** Run `keep KEY --reason WHY` to hold a worker through a fix dispatch. Run `keep KEY` with no reason to let it go.
+
+Recorded reports stay in the state directory. Cleanup sends no message to the coordinator.
+
+```sh
+"$scripts/herdr-run.py" --state "$workers" keep ENG-123-review-1 --reason "rechecks the fix"
+"$scripts/herdr-run.py" --state "$workers" accept ENG-123 --worktree "$worktree"
+```
+
 ## Close the issue
 
-Preserve the reports and verify the merge state using the [delivery skill](SKILL.md#flow). Use `herdr-run.py --state "$workers" release "$key"` for each worker. For one started before shortcuts were tracked, use `hc kill ID` only if it is still running, then `hc rm ID`. After work is preserved and the merged worktree is clean, use the project's cleanup or `git worktree remove "$worktree"` from the original checkout.
+Preserve the reports and verify the merge state using the [delivery skill](SKILL.md#flow). Run `accept` and resolve anything it lists as kept. Use `herdr-run.py --state "$workers" release "$key"` only for a worker that cleanup kept and nobody needs. For one started before shortcuts were tracked, use `hc kill ID` only if it is still running, then `hc rm ID`. After work is preserved and the merged worktree is clean, use the project's cleanup or `git worktree remove "$worktree"` from the original checkout.
 
 ## Run an unattended batch
 
@@ -94,7 +110,7 @@ For the current issue, fetch the recorded base and make one linked issue worktre
 After the worker sends its completion message, collect the durable result.
 
 ```sh
-"$scripts/herdr-run.py" --state "$workers" status "$key"
+"$scripts/herdr-run.py" --state "$workers" collect "$key"
 ```
 
 Write the initial report to the assigned temporary path, such as `/tmp/ENG-123-review-1.md`. The runner copies it into durable worker state. For a Codex worker using workspace-write, pass `--codex-state-write` if the dedicated `workers` directory is outside its configured writable roots. This adds only that directory to the Codex launch. Use the worker's existing CLI approval and sandbox profile.

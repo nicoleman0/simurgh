@@ -80,7 +80,7 @@ When the user asks to wrap up, clean up the issue worktree, or start fresh, foll
 - On every runner, confirm dispatch once, then end the coordinator turn. Resume on the worker's completion or blocker message, an owner request, or recovery after interruption. Never poll a working builder or reviewer for progress, including through shell loops, timed waits, session polls or repeated screen reads. On wake, collect the recorded result. See [Herdr recovery](herdr.md#collect-results) for missing receipts.
 - When a message or a refused dispatch says handover is due, follow its instructions and end the turn. After a handover, the original coordinator does not dispatch, merge, release or send follow-ups.
 - Confirm every dispatch started. If Orca reports `start_unknown`, read the worker's terminal, then resend once or start a fresh worker. Never end the turn on an unconfirmed dispatch.
-- Keep the builder available through review. For a bounded fix on the same change, use the runner's follow-up command and pass the finding, revision and failing check. Start a fresh worker when context is lost, the same check fails twice, the scope changes or the dispatch cannot resume. Release settled workers once their follow-ups are resolved.
+- Keep the builder available through review. For a bounded fix on the same change, use the runner's follow-up command and pass the finding, revision and failing check. Start a fresh worker when context is lost, the same check fails twice, the scope changes or the dispatch cannot resume. In Herdr, the runner [closes settled panes](herdr.md#automatic-pane-cleanup); mark a worker `keep` before dispatching a fix if it has a follow-up. In Orca, release settled workers once their follow-ups are resolved.
 
 ## Models and effort
 
