@@ -38,9 +38,9 @@ Use `--builder claude` on both dispatches for a Claude build and a Codex screen.
 ## Collect results
 
 - Keep the terminal ID from each launch. Run `hc get ID` to confirm its state and `hc read --lines 40 ID` if startup is unclear. A launch receipt confirms the terminal exists. Check for a started turn or a worker report before treating the task as received. A trust or permission prompt needs the owner. If the launch receipt is uncertain, check `hc ls --all` before trying again.
-- Open a worker from the Agents sidebar. `hc wait ID --timeout 45` is a bounded check-in for a specific worker. `hc wait --children any --timeout 45` also returns on a new child event or a message. On timeout the worker may still be working. For an idle, blocked or finished worker without a report, use `hc get ID` and `hc read --lines 40 ID` to see what happened. Require the report and check results before moving on.
+- Follow the [coordinator idle rule](SKILL.md#coordinator). Workers notify the verified parent with `hc send`. If a blocker arrives or a finished worker has no report, inspect its state and a bounded terminal excerpt to recover the result.
 - For a fix or recheck, send the existing worker its next task with `hc send --wait --timeout 45 ID "$followup_spec"`. If the send times out or delivery is unclear, read the terminal before resending. Keep the builder available through review.
-- After interruption, look up the known IDs with `hc get ID` and inspect any missing receipt with `hc ls --all`. Use explicit IDs for follow-ups and waits when the original coordinator is gone.
+- After interruption, look up the known IDs with `hc get ID` and inspect any missing receipt with `hc ls --all`. Use explicit IDs for follow-ups and recovery when the original coordinator is gone.
 
 ## Close the issue
 
@@ -71,16 +71,15 @@ For the current issue, fetch the recorded base and make one linked issue worktre
     --worktree "$worktree" --agent "$agent" --model "$model" --effort "$effort" --spec-file "$spec_file"
 ```
 
-Once the launch returns a terminal, collect the durable result.
+After the worker sends its completion message, collect the durable result.
 
 ```sh
-"$scripts/herdr-run.py" --state "$workers" wait "$key" --timeout 45
 "$scripts/herdr-run.py" --state "$workers" status "$key"
 ```
 
 Write the initial report to the assigned temporary path, such as `/tmp/ENG-123-review-1.md`. The runner copies it into durable worker state. For a Codex worker using workspace-write, pass `--codex-state-write` if the dedicated `workers` directory is outside its configured writable roots. This adds only that directory to the Codex launch. Use the worker's existing CLI approval and sandbox profile.
 
-Keep a build worker available for fixes. For a follow-up that needs a fresh recorded completion, use a new attempt key and include the earlier work and exact revision in the spec. Verify fixes and send them to the independent reviewer under a new review key. With running children, `hc wait --children any --timeout 45` can return on a worker event. Use the durable result for decisions. If a launch receipt is uncertain, inspect the original key and Core terminal list before starting another attempt. After rotation, recover with `current` and the recorded keys and use direct waits. Preserve any unconsumed result before releasing a worker.
+Keep a build worker available for fixes. For a follow-up that needs a fresh recorded completion, use a new attempt key and include the earlier work and exact revision in the spec. Verify fixes and send them to the independent reviewer under a new review key. Use the durable result for decisions. If a launch receipt is uncertain, inspect the original key and Core terminal list before starting another attempt. After rotation, recover with `current` and the recorded keys and inspect the recorded result. Preserve any unconsumed result before releasing a worker.
 
 From the original target checkout, record the passing review. In the issue worktree, use the returned SHA with `github-delivery.sh push`. Create or recover the PR for the saved branch and verify its head. Wait for required checks. Re-run `review-gate` with `--for-merge` immediately before `gh pr merge --match-head-commit "$reviewed_sha"`, using the repository's merge method. A changed commit requires another review. Verify the hosted PR is merged before moving the Linear issue to Done. Read the issue back from Linear, then record closeout. The `close` command verifies the hosted PR and records the Linear status you observed before it advances the queue.
 
