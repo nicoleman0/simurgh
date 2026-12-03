@@ -1,6 +1,6 @@
 ---
 name: delivery
-description: How tracked work moves from a Linear issue to a merged PR, with BMAD roles, Herdr or Orca workers, cross-CLI review and Engram memory. Use when starting, building, reviewing or shipping tracked work, coordinating its workers, or wrapping up its session and worktree to start fresh. Skip for quick questions and one-off edits.
+description: Pick or recommend Linear issues using Linear directly. Use for tracked delivery from issue selection through build, review, merge and worktree cleanup. Load a runner guide only when work needs a runner.
 ---
 
 # Delivery
