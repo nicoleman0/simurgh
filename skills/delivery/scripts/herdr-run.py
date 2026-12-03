@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""Track one durable delivery attempt per Herdr Core worker."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+class RunError(Exception):
+    pass
+
+
+class CoreError(RunError):
+    def __init__(self, action, kind, message):
+        super().__init__(f"hc {action}: {message}")
+        self.kind = kind
+
+
+def hc(binary, *args, timeout=30):
+    try:
+        call = subprocess.run([binary, args[0], "--json", *args[1:]], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise CoreError(args[0], "timeout", "command timed out; check the same attempt before retrying") from exc
+    if call.returncode:
+        # Core can return a structured wait timeout on stdout.
+        if args[0] != "wait" or not call.stdout.strip():
+            try:
+                error = json.loads(call.stderr)["error"]
+                message = " ".join(filter(None, (error["message"], error.get("hint"))))
+            except (ValueError, KeyError, TypeError):
+                raise CoreError(args[0], "unknown", f"exited {call.returncode}; inspect the Core terminal") from None
+            raise CoreError(args[0], error["kind"], message)
+    try:
+        response = json.loads(call.stdout)
+    except ValueError as exc:
+        raise CoreError(args[0], "unknown", "no valid JSON receipt; check the same attempt") from exc
+    if not isinstance(response, dict):
+        raise CoreError(args[0], "unknown", "unexpected JSON receipt; check the same attempt")
+    return response
+
+
+def terminal(binary, target):
+    try:
+        response = hc(binary, "get", target)
+    except CoreError as exc:
+        if exc.kind != "not_found":
+            raise
+        return None
+    return response.get("terminal", response)
+
+
+def executable(command):
+    path = shutil.which(command)
+    if path is None:
+        raise RunError(f"Cannot execute {command}; check PATH or supply the absolute Core path with --hc")
+    return os.path.abspath(path)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def atomic_write(path, data):
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def git(worktree, *args):
+    call = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True, timeout=10)
+    return call.stdout.strip() if call.returncode == 0 else None
+
+
+def read_text(path, description):
+    if not path.is_file():
+        raise RunError(f"{description} is missing or is not a file: {path}")
+    with path.open(encoding="utf-8", newline="") as source:
+        content = source.read()
+    if not content.strip():
+        raise RunError(f"{description} is empty: {path}")
+    return content
+
+
+class WorkerRun:
+    def __init__(self, state_dir, key, binary):
+        self.supplied_dir = state_dir
+        self.state_dir = state_dir.resolve()
+        self.key = key
+        self.binary = binary
+        self.path = self.state_dir / f"{key}.json"
+
+    @contextmanager
+    def locked(self):
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.state_dir / f"{self.key}.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def read(self):
+        try:
+            record = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise RunError(f"No worker record for {self.key}; start that key first") from exc
+        if not isinstance(record, dict) or record.get("key") != self.key:
+            raise RunError(f"Worker key does not match its state file: {self.path}")
+        return record
+
+    def save(self, record):
+        atomic_write(self.path, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+    def verify_terminal(self, record, observed):
+        labels = observed.get("labels") or {}
+        if (observed.get("name") != record["name"]
+                or observed.get("cwd") != record["worktree"]
+                or labels.get("simurgh-attempt") != record["attempt"]
+                or labels.get("simurgh-worker") != self.key
+                or not observed.get("address")):
+            raise RunError(f"Terminal identity does not match worker {self.key}; inspect hc ls --all")
+        if record["terminal_id"] is not None and observed["address"] != record["terminal_id"]:
+            raise RunError(f"Core returned the wrong terminal ID for {self.key}; inspect hc ls --all")
+
+    def observe(self, record):
+        if record["phase"] == "released":
+            return None
+        if record["terminal_id"] is not None:
+            observed = terminal(self.binary, record["terminal_id"])
+            if observed is not None:
+                self.verify_terminal(record, observed)
+            return observed
+
+        listed = hc(self.binary, "ls", "--all", "--label", f"simurgh-attempt={record['attempt']}")
+        matches = listed.get("terminals")
+        if not isinstance(matches, list):
+            raise RunError("Core list receipt is missing terminals; inspect hc ls --all")
+        if len(matches) > 1:
+            raise RunError(f"Core returned multiple terminals for {self.key}; inspect hc ls --all")
+        if not matches:
+            return None
+        match = matches[0]
+        if not isinstance(match, dict) or not match.get("address"):
+            raise RunError(f"Core list receipt is missing an address for {self.key}; inspect hc ls --all")
+        observed = terminal(self.binary, match["address"])
+        if observed is None:
+            return None
+        self.verify_terminal(record, observed)
+        record.update(terminal_id=observed["address"], phase="active")
+        record.pop("launch_error", None)
+        self.save(record)
+        return observed
+
+    def view(self, record, observed=None):
+        public = {key: value for key, value in record.items() if key != "token"}
+        fields = ("address", "name", "cwd", "parent", "state", "status", "turn", "exit_code", "first_message")
+        public["terminal"] = None if observed is None else {key: observed[key] for key in fields if key in observed}
+        return public
+
+    def start(self, args):
+        if args.codex_state_write and (args.agent != "codex" or self.state_dir.name != "workers"
+                                       or self.supplied_dir.is_symlink()):
+            raise RunError("--codex-state-write requires Codex and a dedicated workers directory that is not a symlink")
+        with self.locked():
+            worktree = args.worktree.resolve()
+            if git(worktree, "rev-parse", "--show-toplevel") != str(worktree):
+                raise RunError(f"--worktree must be the root of a Git worktree: {worktree}")
+            spec = read_text(args.spec_file, "Spec")
+            target = args.parent or os.environ.get("HC_TERMINAL_ID")
+            values = {
+                "worktree": str(worktree), "agent": args.agent, "model": args.model, "effort": args.effort,
+                "spec_sha256": hashlib.sha256(spec.encode("utf-8")).hexdigest(),
+                "codex_state_write": args.codex_state_write,
+            }
+            if self.path.exists():
+                record = self.read()
+                if any(record[key] != value for key, value in values.items()):
+                    raise RunError(f"Worker key {self.key} already has different inputs; use a new attempt key")
+                return self.view(record, self.observe(record))
+            if (not args.model.strip() or args.model.startswith("-")
+                    or not re.fullmatch(r"[a-z][a-z0-9-]*", args.effort)):
+                raise RunError("Supply a model ID and a lowercase effort level from the routing table")
+            if args.codex_state_write:
+                self.check_codex_state_dir()
+            parent = None
+            if target:
+                parent_terminal = terminal(self.binary, target)
+                if parent_terminal is None or parent_terminal.get("state") != "live":
+                    raise RunError(f"Parent terminal {target} is missing or finished; choose an active coordinator")
+                parent = parent_terminal["address"]
+            agent = executable(args.agent)
+            suffix = hashlib.sha256(f"{self.state_dir}/{self.key}".encode("utf-8")).hexdigest()[:16]
+            label = re.sub(r"[._]", "-", self.key.lower())[:11]
+            record = {
+                **values, "key": self.key, "name": f"sd-{label}-{suffix}", "parent": parent,
+                "attempt": secrets.token_hex(16), "token": secrets.token_hex(32), "created_at": now(),
+                "terminal_id": None, "phase": "starting", "result": None,
+            }
+            command = self.launch_command(record, agent, spec)
+            # Retrying an uncertain launch can start a duplicate after a lost receipt.
+            self.save(record)
+            try:
+                receipt = hc(self.binary, *command, timeout=75)
+                address = receipt.get("address")
+                if not address:
+                    raise CoreError("run", "unknown", "launch receipt is missing its terminal address")
+                observed = terminal(self.binary, address)
+                if observed is None:
+                    raise CoreError("run", "unknown", f"terminal {address} from the launch receipt was not found")
+            except CoreError as exc:
+                record["launch_error"] = str(exc)
+                self.save(record)
+                return self.view(record, self.observe(record))
+            self.verify_terminal(record, observed)
+            record.update(terminal_id=observed["address"], phase="active")
+            self.save(record)
+            return self.view(record, observed)
+
+    def check_codex_state_dir(self):
+        for entry in self.state_dir.iterdir():
+            # A killed state writer can leave its atomic-write temporary file.
+            name = entry.name.removeprefix(".")
+            match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]{0,127}?)\.(lock|json|report\.md)(?:\.[a-z0-9_]{8})?", name)
+            if (not match or entry.is_symlink() or not entry.is_file()
+                    or not (self.state_dir / f"{match[1]}.lock").is_file()):
+                raise RunError(f"--codex-state-write requires a dedicated workers directory; unexpected entry {entry.name}")
+
+    def launch_command(self, record, agent, spec):
+        finish = shlex.join([
+            sys.executable, str(Path(__file__).resolve()), "--state", str(self.state_dir), "--hc", self.binary,
+            "finish", self.key, "--token", record["token"], "--outcome", "OUTCOME",
+            "--revision", "REVISION", "--report", "REPORT",
+        ])
+        prompt = (
+            f"{spec.rstrip()}\n\n"
+            "Write the full report to a file. Choose passed, findings or blocked for OUTCOME. "
+            "Use the full Git commit SHA you checked for REVISION and the absolute report path for REPORT.\n"
+            "Record the worker result with this command, replacing OUTCOME, REVISION and REPORT:\n"
+            f"{finish}\n"
+        )
+        if record["parent"] is not None:
+            notify = shlex.join([self.binary, "send", record["parent"], "SUMMARY"])
+            prompt += f"After the result is recorded, replace SUMMARY with a brief outcome and notify the coordinator:\n{notify}\n"
+        flags = ["--model", record["model"]]
+        if record["agent"] == "codex":
+            flags += ["--no-daemon", "-c", f"model_reasoning_effort={record['effort']}"]
+            if record["codex_state_write"]:
+                flags += ["--add-dir", str(self.state_dir)]
+        else:
+            flags += ["--effort", record["effort"]]
+        parent = ["--parent", record["parent"]] if record["parent"] is not None else ["--no-parent"]
+        return [
+            "run", "--bg", "--outlive-parent", "--name", record["name"], "--cwd", record["worktree"],
+            "--label", f"simurgh-worker={self.key}", "--label", f"simurgh-attempt={record['attempt']}",
+            *parent, "--", agent, *flags, "--", prompt,
+        ]
+
+    def status(self):
+        with self.locked():
+            record = self.read()
+            self.check_result(record)
+            try:
+                return self.view(record, self.observe(record))
+            except CoreError as exc:
+                return {**self.view(record), "terminal_error": str(exc)}
+
+    def report_path(self):
+        return self.state_dir / f"{self.key}.report.md"
+
+    def check_result(self, record):
+        result = record["result"]
+        if result is None:
+            return
+        snapshot = self.report_path()
+        if (not record["terminal_id"] or result.get("terminal_id") != record["terminal_id"]
+                or result.get("report") != str(snapshot)):
+            raise RunError(f"Recorded result does not match the worker terminal or report path for {self.key}")
+        if (snapshot.is_symlink() or not snapshot.is_file()
+                or hashlib.sha256(snapshot.read_bytes()).hexdigest() != result.get("report_sha256")):
+            raise RunError(f"Recorded report is missing or changed for {self.key}; recover {snapshot}")
+
+    def finish(self, args):
+        with self.locked():
+            record = self.read()
+            if not re.fullmatch(r"[0-9a-f]{64}", args.token) or not secrets.compare_digest(record["token"], args.token):
+                raise RunError(f"Completion token does not match worker {self.key}")
+            caller = os.environ.get("HC_TERMINAL_ID")
+            if not caller:
+                raise RunError("Run finish inside the launched worker terminal; HC_TERMINAL_ID is missing")
+            observed = self.observe(record)
+            if observed is None or observed["address"] != caller or observed.get("state") != "live":
+                raise RunError(f"Only the live terminal launched for {self.key} can record its result")
+            if record["phase"] not in {"active", "completed"}:
+                raise RunError(f"Worker {self.key} is already being released")
+            revision = args.revision.lower()
+            if (not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision)
+                    or git(record["worktree"], "rev-parse", "--verify", f"{revision}^{{commit}}") != revision):
+                raise RunError("--revision must be the full Git SHA of a commit in the launched worktree")
+            report = read_text(args.report, "Report").encode("utf-8")
+            snapshot = self.report_path()
+            result = {"outcome": args.outcome, "revision": revision, "report": str(snapshot),
+                      "report_sha256": hashlib.sha256(report).hexdigest(), "terminal_id": caller}
+            if record["result"] is not None:
+                if any(record["result"].get(key) != value for key, value in result.items()):
+                    raise RunError(f"Worker {self.key} already recorded a different result; use a new attempt key")
+                return self.view(record, observed)
+            atomic_write(snapshot, report)
+            record.update(result={**result, "recorded_at": now()}, phase="completed")
+            self.save(record)
+            return self.view(record, observed)
+
+    def wait(self, timeout):
+        before = self.status()
+        if (before["result"] is not None or before["phase"] in {"releasing", "released"}
+                or before["terminal"] is None):
+            return before
+        try:
+            observed = hc(self.binary, "wait", "--timeout", str(timeout), before["terminal_id"], timeout=timeout + 15)
+        except CoreError as exc:
+            if exc.kind != "not_found":
+                raise
+            observed = {"reason": "not_found"}
+        return {**self.status(), "wait": observed}
+
+    def release(self):
+        with self.locked():
+            record = self.read()
+            if record["phase"] == "released":
+                return self.view(record)
+            observed = self.observe(record)
+            if observed is None and record["phase"] != "releasing":
+                raise RunError(f"Cannot confirm worker {self.key}; check the same Core with hc ls --all before release")
+            record.update(phase="releasing")
+            self.save(record)
+            if observed is not None and observed.get("state") == "live":
+                hc(self.binary, "kill", record["terminal_id"])
+                observed = self.observe(record)
+            if observed is not None:
+                if observed.get("state") != "finished":
+                    raise RunError(f"Terminal {record['terminal_id']} is still stopping; retry release {self.key}")
+                hc(self.binary, "rm", record["terminal_id"])
+            record.update(phase="released", released_at=now())
+            self.save(record)
+            return self.view(record)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", required=True, type=Path, help="Private state directory shared by coordinators and workers")
+    parser.add_argument("--hc", default="hc", help="Herdr Core executable")
+    actions = parser.add_subparsers(dest="action", required=True)
+    for action in ("start", "status", "finish", "wait", "release"):
+        command = actions.add_parser(action)
+        command.add_argument("key", help="Unique worker attempt key")
+    start = actions.choices["start"]
+    start.add_argument("--worktree", type=Path, required=True)
+    start.add_argument("--agent", choices=("codex", "claude"), required=True)
+    start.add_argument("--model", required=True)
+    start.add_argument("--effort", required=True)
+    start.add_argument("--spec-file", type=Path, required=True)
+    start.add_argument("--parent", help="Parent ID or name; defaults to HC_TERMINAL_ID if set")
+    start.add_argument("--codex-state-write", action="store_true", help="Let a Codex worker write to the dedicated workers directory")
+    finish = actions.choices["finish"]
+    finish.add_argument("--token", required=True)
+    finish.add_argument("--outcome", choices=("passed", "findings", "blocked"), required=True)
+    finish.add_argument("--revision", required=True)
+    finish.add_argument("--report", type=Path, required=True)
+    actions.choices["wait"].add_argument("--timeout", type=int, default=45)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.key):
+        parser.error("Worker keys must use letters, digits, dashes, underscores or dots and start with a letter or digit")
+    if args.action == "wait" and args.timeout < 1:
+        parser.error("--timeout must be at least one second")
+    try:
+        run = WorkerRun(args.state, args.key, executable(args.hc))
+        if args.action in {"start", "finish"}:
+            output = getattr(run, args.action)(args)
+        elif args.action == "wait":
+            output = run.wait(args.timeout)
+        else:
+            output = getattr(run, args.action)()
+    except (RunError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(json.dumps({"error": str(exc), "key": args.key}), file=sys.stderr)
+        return 1
+    print(json.dumps(output))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

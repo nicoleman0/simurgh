@@ -34,7 +34,7 @@ For multi-issue runs, use the [unattended batch procedure](batch.md).
 
 ## Flow
 
-Choose one runner for the session. Use Orca for the full flow below. If the owner chooses Herdr Desktop for a small issue, use the [Herdr runner](herdr.md) for worktrees, dispatch, waiting and cleanup. Keep the same issue, review and merge gates.
+Use the runner the owner selected. Follow the [Herdr guide](herdr.md) for Herdr worktrees, dispatch, waiting and cleanup. The issue, review and merge gates apply to both runners.
 
 1. **Pick up.** Take a Todo issue that meets the issue rules above; if not, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Move it to In Progress and record the chat and worktree on the issue. Unless the owner already said, ask which CLIs (Codex and Claude) have usage headroom (Orca's usage view; it warns at 80%).
 2. **Design**, only when interfaces or ownership are unclear: `bmad-agent-architect`, `pstack-architect`. Skip for small fixes.
@@ -74,7 +74,7 @@ When the user asks to wrap up, clean up the issue worktree, or start fresh, foll
 - Builders, reviewers and fix workers run in the selected runner. The coordinator's own subagents are only for read-only side tasks: searching and summarizing.
 - Don't read full diffs, review files or evidence, and don't run analysis in the coordinator. Give that to a worker and read its summary.
 - Write every task spec with: objective; inputs (branch, issue, files, prior findings); boundaries (what not to touch, no subagents unless told); checks to run; output. Short specs lead workers to redo each other's work.
-- Every worker writes its full report to `/tmp/<ISSUE-ID>-<task>.md` and sends at most 10 lines: outcome, checked revision, findings by severity, check results and report path. Use Orca's `worker_done` or Herdr's `hc send` to the parent. The coordinator reads the summary and opens the report only for a finding it must decide on.
+- Every worker writes its full report to the assigned path and sends at most 10 lines with its outcome, checked revision, findings by severity, check results and report path. Use Orca's `worker_done` or record the result with `herdr-run.py finish` before sending the summary to the Herdr parent. The coordinator reads the summary and opens the report only for a finding it must decide on.
 - Pass the exact verification command, revision, inputs and a short result to the reviewer. Link the full report for targeted checks. Keep repeated transcripts and CI logs outside prompts. Batch independent reads and run repeated measurements or historical replays in one command that returns a compact summary. Load full output on discrepancies.
 - For a small issue, the current chat coordinates the builder and independent screen directly in the issue worktree. Delegate coordination when sustained supervision, concurrent batch progress or another execution environment warrants it. Give each delegated coordinator one issue.
 - While workers run in Orca, end the turn and wait for its wake. In Herdr, use the [worker wait and recovery steps](herdr.md#collect-results). Read the worker's report and the diff summary.
