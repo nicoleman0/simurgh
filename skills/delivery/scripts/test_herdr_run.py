@@ -21,9 +21,12 @@ class FakeCore:
         self.worker = None
         self.lose_receipt = False
         self.create_worker = True
+        self.taken = set()
 
     def __call__(self, binary, command, *args, **kwargs):
         self.operations.append((command, args))
+        if command == "run" and args[args.index("--name") + 1] in self.taken:
+            raise herdr_run.CoreError("run", "name_taken", "a live terminal already has that name")
         if command == "run":
             if self.create_worker:
                 labels = dict(args[index + 1].split("=", 1) for index, flag in enumerate(args) if flag == "--label")
@@ -66,14 +69,14 @@ class TestWorkerRun(unittest.TestCase):
         spec_file = folder / "spec.md"
         spec_file.write_text("Review the commit.\n", encoding="utf-8")
         self.args = SimpleNamespace(worktree=self.worktree, agent="codex", model="test-model", effort="medium",
-                                    spec_file=spec_file, parent=None, codex_state_write=False)
+                                    spec_file=spec_file, parent=None, codex_state_write=False, unarmed=None)
         self.report = folder / "input report.md"
         self.report.write_text("Reviewed the changes.\n", encoding="utf-8")
         self.core = FakeCore()
         self.runner = herdr_run.WorkerRun(folder / "workers", "ENG-1-review-1", "/fake/hc")
         for mock in (patch.object(herdr_run, "hc", self.core),
                      patch.object(herdr_run, "executable", return_value="/fake/codex"),
-                     patch.dict(os.environ, {"HC_TERMINAL_ID": ""})):
+                     patch.dict(os.environ, {"HC_TERMINAL_ID": "", "CODEX_THREAD_ID": ""})):
             mock.start()
             self.addCleanup(mock.stop)
 
@@ -100,6 +103,36 @@ class TestWorkerRun(unittest.TestCase):
         self.args.model = "different-model"
         with self.assertRaisesRegex(herdr_run.RunError, "already has different inputs"):
             self.runner.start(self.args)
+
+    def test_names_show_issue_and_role_and_only_collisions_get_a_suffix(self):
+        def first(key, worktree=self.worktree):
+            return herdr_run.visible_names(worktree, key, "f" * 32)[0]
+        self.assertEqual(first("SYL-163-build-1"), "syl-163-builder")
+        self.assertEqual(first("SYL-163-review-2"), "syl-163-reviewer")
+        self.assertEqual(first("SYL-163-fix-1"), "syl-163-fixer")
+        linked = self.worktree.parent / "some-task"
+        self.git("worktree", "add", "--quiet", "-b", "some-task", str(linked))
+        self.assertEqual(first("handover-build", linked), "worktree-handover-build")
+        for name in herdr_run.visible_names(self.worktree, "Long_Key." + "x" * 60, "f" * 32):
+            self.assertRegex(name, r"^[a-z0-9-]{1,32}$")
+        self.core.taken = {"eng-1-reviewer", "eng-1-reviewer-2"}
+        started = self.runner.start(self.args)
+        self.assertEqual(started["name"], "eng-1-reviewer-3")
+        self.assertEqual(self.runner.start(self.args), started)
+        self.assertEqual(self.core.worker["labels"]["simurgh-attempt"], started["attempt"])
+
+    def test_records_from_before_handover_still_notify_and_finish(self):
+        self.runner.start(self.args)
+        record = self.runner.read()
+        record.update(name="sd-eng-1-revie-0123456789abcdef", parent="t8")
+        del record["coordination"]
+        self.runner.save(record)
+        self.core.worker["name"] = record["name"]
+        with patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}):
+            self.assertEqual(self.runner.finish(self.finish_args())["name"], record["name"])
+        with patch.object(herdr_run, "hc", return_value={}) as sent:
+            self.assertEqual(self.runner.notify("done")["notified"], "t8")
+            self.assertEqual(sent.call_args.args[1:], ("send", "t8", "done"))
 
     def test_uncertain_launch_with_no_match_cannot_be_restarted_or_released(self):
         self.core.lose_receipt = True

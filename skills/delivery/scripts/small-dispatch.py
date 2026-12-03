@@ -3,7 +3,6 @@
 
 import argparse
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -27,30 +26,22 @@ def default_route(role, builder):
 def dispatch_herdr(parser, args, worker):
     if args.role not in {"build", "screen"} or args.reason is not None:
         parser.error("Herdr dispatch supports the default build and screen routes. See herdr.md for explicit routes.")
-    worker_parser = argparse.ArgumentParser(prog=f"{parser.prog} {args.role} --herdr-core HC --")
-    worker_parser.add_argument("--worktree", required=True, type=Path)
-    worker_parser.add_argument("--name", required=True)
-    worker_parser.add_argument("--spec", required=True, help="Initial worker prompt")
-    launch = worker_parser.parse_args(worker)
-    if not launch.worktree.is_dir():
-        worker_parser.error(f"Worktree directory is missing: {launch.worktree}")
-    if not launch.spec.strip():
-        worker_parser.error("Supply the initial worker prompt with --spec")
+    worker_parser = argparse.ArgumentParser(prog=f"{parser.prog} {args.role} --herdr-core HC --", allow_abbrev=False)
+    worker_parser.add_argument("--state", required=True, help="herdr-run.py state directory")
+    worker_parser.add_argument("--key", required=True, help="Unique attempt key, such as ENG-123-build-1")
+    worker_parser.add_argument("--worktree", required=True)
+    worker_parser.add_argument("--spec-file", required=True)
+    launch, extra = worker_parser.parse_known_args(worker)
+    if any(flag.split("=")[0] in {"--agent", "--model", "--effort"} for flag in extra):
+        worker_parser.error("Use herdr-run.py start for an explicit route")
 
     cli, model, effort = default_route(args.role, args.builder)
-    executable = shutil.which(cli)
-    if executable is None:
-        parser.error(f"{cli} is missing from PATH in the coordinator terminal")
-    if cli == "codex":
-        flags = ["--no-daemon", "--model", model, "-c", f"model_reasoning_effort={effort}"]
-    else:
-        flags = ["--model", model, "--effort", effort]
-    hc = args.herdr_core
-    command = [
-        hc, "run", "--bg", "--json", "--name", launch.name,
-        "--cwd", str(launch.worktree.resolve()), "--", os.path.abspath(executable), *flags, "--", launch.spec,
-    ]
-    os.execvp(hc, command)
+    runner = Path(__file__).resolve().with_name("herdr-run.py")
+    os.execv(sys.executable, [
+        sys.executable, str(runner), "--state", launch.state, "--hc", args.herdr_core, "start", launch.key,
+        "--worktree", launch.worktree, "--agent", cli, "--model", model, "--effort", effort,
+        "--spec-file", launch.spec_file, *extra,
+    ])
 
 
 def main():

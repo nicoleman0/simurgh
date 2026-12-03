@@ -7,7 +7,7 @@ Follow the [delivery skill](SKILL.md#flow) for issue state, reviewer independenc
 1. Open the target repository in a Herdr space. The desktop app uses [Herdr Core](https://herdr.dev/core/), exposed as `hc`. The Core installer usually puts `herdr-core` in `~/.local/bin`, which is the path to choose if Desktop asks for it. Switchyard's [`herdr` runner](https://github.com/nicoleman0/switchyard/blob/main/switchyard/runners/herdr.md) was for the TUI.
 2. Start the coordinator with the owner's model and effort from [routing.md](routing.md). Launch Codex with `--no-daemon` so its commands run inside the Core terminal. Ask the coordinator to use the Herdr runner for the issue.
 3. When identifying the host or dispatching work, check Core directly. Run `hc --version` and inspect `hc get "$HC_TERMINAL_ID"` when the variable is set. The terminal emulator name does not identify the runner. Verify the terminal is live and its foreground CLI, repository and conversation match this coordinator.
-4. If the inherited ID is missing, stale or belongs to another session, inspect `hc ls --all` and `hc get ID` for live candidates. Use a uniquely verified coordinator as the explicit `herdr-run.py start --parent ID`; check the launched child's parent with `hc get CHILD`. If the match is ambiguous, ask the owner to identify the coordinator tab before dispatch.
+4. If the inherited ID is missing, stale or belongs to another session, inspect `hc ls --all` and `hc get ID` for live candidates. Use a uniquely verified coordinator as the explicit `herdr-run.py start --parent ID`; check the launched child's parent with `hc get CHILD`. If the match is ambiguous, ask the owner to identify the coordinator tab before dispatch. An armed Codex coordinator skips this step because its terminal is already verified.
 
 ## Pick up and dispatch
 
@@ -19,21 +19,41 @@ mkdir -p "$(dirname "$worktree")"
 git worktree add -b codex/eng-123 "$worktree" origin/main
 ```
 
-Give the builder and reviewer their own scope, the exact worktree, the checks and a report path. Tell each worker to report using `hc send <coordinator-id> "<summary>"` and to stay available for follow-up. Include the checked revision and report path in the summary. Reviewers report findings and leave edits to the builder.
+Give the builder and reviewer their own scope, the exact worktree, the checks and a report path. The prompt gives each worker the commands that record its result and notify the current coordinator. Tell it to stay available for follow-up. Reviewers report findings and leave edits to the builder.
 
-Use these shortcuts for an attended small issue. For larger issues, or any unattended issue, use the [tracked worker commands below](#run-an-unattended-batch) and select the route from [routing.md](routing.md).
+Use these shortcuts for an attended small issue. They start tracked workers with the default route. For larger issues, or any unattended issue, use the [tracked worker commands below](#run-an-unattended-batch) and select the route from [routing.md](routing.md).
 
 ```sh
 dispatch="$HOME/.agents/skills/delivery/scripts/small-dispatch.py"
 "$dispatch" build --herdr-core hc --builder codex -- \
-  --name build-eng-123 --worktree "$worktree" --spec "$build_spec"
+  --state "$workers" --key ENG-123-build-1 --worktree "$worktree" --spec-file "$build_spec"
 
 # Once the build is ready for independent review, set the review spec to that revision.
 "$dispatch" screen --herdr-core hc --builder codex -- \
-  --name screen-eng-123 --worktree "$worktree" --spec "$review_spec"
+  --state "$workers" --key ENG-123-screen-1 --worktree "$worktree" --spec-file "$review_spec"
 ```
 
-Use `--builder claude` on both dispatches for a Claude build and a Codex screen. For an explicit route, such as an escalated screen or a fresh fix worker, use the appropriate row in [routing.md](routing.md) and record the reason on the issue. Start it directly with `hc run --bg --json --name NAME --cwd "$worktree" --` followed by the interactive CLI and its prompt. For Codex use `codex --no-daemon --model "$model" -c "model_reasoning_effort=$effort" -- "$spec"`. For Claude use `claude --model "$model" --effort "$effort" -- "$spec"`. Use the opposite CLI for independent review.
+Use `--builder claude` on both dispatches for a Claude build and a Codex screen. For an explicit route, such as an escalated screen or a fresh fix worker, use the appropriate row in [routing.md](routing.md) and record the reason on the issue. Start it with `herdr-run.py start`. Use the opposite CLI for independent review.
+
+The sidebar shows a worker's issue and role, such as `eng-123-builder` or `eng-123-reviewer`. Other keys show the repository and task, such as `simurgh-handover-build`. A number is added only when a live terminal already has the name. The key and attempt label remain the worker's identity.
+
+## Automatic handover
+
+A Codex coordinator moves to a fresh terminal when its context is half full. Arm it once at pickup with its own model and effort. `herdr-run.py start` refuses a Codex coordinator that is not armed.
+
+```sh
+"$scripts/herdr-handover.py" arm --model "$model" --effort "$effort"
+```
+
+- **Identity.** Arming finds the one working Codex terminal in this session's folder. It ignores the inherited terminal ID. A one-time check message must then arrive in this session's own record before dispatch opens. If several terminals match, ask the owner and pass `--terminal ID`.
+- **Trigger.** A local process follows Core events and reads this session's token counts. It uses no model. Dispatch is held once context reaches the threshold (`--threshold`, default 0.5).
+- **Boundary.** Nothing moves until every tracked worker has a recorded result and has ended its turn. A running child terminal that is not tracked also holds the handover. Then the coordinator is asked for a handoff with its owner approvals and next action.
+- **Transfer.** The successor starts with the armed model and effort and the current session's approval and sandbox settings. It takes over once with a one-time token. It is already armed. Worker messages follow the current coordinator.
+- **Failure.** The original stays in charge and dispatch reopens if the successor exits, misses ten minutes or cannot start. After fixing the cause, run `arm --retry`. New owner input after the handoff cancels that attempt, and one more follows with a new handoff.
+
+State is in `~/.local/state/simurgh/handover`, or `SIMURGH_HANDOVER_STATE`. A sandboxed coordinator needs write access to it. `herdr-handover.py status` shows the phase and what it is waiting for. `--unarmed REASON` on `herdr-run.py start` dispatches without handover when arming cannot work.
+
+To enable a coordinator that is already running, have that session run `arm` with `--workers DIR` for each existing worker state directory.
 
 ## Collect results
 
@@ -44,7 +64,7 @@ Use `--builder claude` on both dispatches for a Claude build and a Codex screen.
 
 ## Close the issue
 
-Preserve the reports and verify the merge state using the [delivery skill](SKILL.md#flow). For a tracked worker use `herdr-run.py --state "$workers" release "$key"`. For a shortcut worker, use `hc kill ID` only if it is still running, then `hc rm ID`. After work is preserved and the merged worktree is clean, use the project's cleanup or `git worktree remove "$worktree"` from the original checkout.
+Preserve the reports and verify the merge state using the [delivery skill](SKILL.md#flow). Use `herdr-run.py --state "$workers" release "$key"` for each worker. For one started before shortcuts were tracked, use `hc kill ID` only if it is still running, then `hc rm ID`. After work is preserved and the merged worktree is clean, use the project's cleanup or `git worktree remove "$worktree"` from the original checkout.
 
 ## Run an unattended batch
 
@@ -106,7 +126,7 @@ After verifying Done in Linear, record closeout from the original checkout.
 
 ### Verify the unattended path
 
-Run the integration test with `SIMURGH_HC="$(command -v hc)" python3 skills/delivery/tests/test_herdr_e2e.py -v`. It starts a separate Core on a temporary socket. It runs two issues with real Git worktrees and a bare remote, with deterministic agent, GitHub and Linear fixtures. Live account and hosted permissions are checked separately during batch preflight.
+Run the integration test with `SIMURGH_HC="$(command -v hc)" python3 skills/delivery/tests/test_herdr_e2e.py -v`. It starts a separate Core on a temporary socket. It runs two issues with real Git worktrees and a bare remote, with deterministic agent, GitHub and Linear fixtures. Live account and hosted permissions are checked separately during batch preflight. `test_herdr_handover_e2e.py` in the same folder checks handover the same way.
 
 ## Optional chat view
 

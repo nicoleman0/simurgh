@@ -13,6 +13,7 @@ import tempfile
 
 
 RUNNER = Path(__file__).resolve().with_name("herdr-run.py")
+HANDOVER = RUNNER.with_name("herdr-handover.py")
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 ISSUE_ID = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -280,6 +281,8 @@ def command(args):
         path.parent.mkdir(parents=True, exist_ok=True)
     elif not path.is_file():
         raise BatchError(f"No batch at {path}. Run init first.")
+    if args.action in {"claim", "review-gate", "close"} and os.environ.get("CODEX_THREAD_ID"):
+        run(sys.executable, str(HANDOVER), "check", timeout=60)
     lock_path = path.with_name(f"{path.name}.lock")
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

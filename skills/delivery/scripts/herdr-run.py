@@ -18,6 +18,11 @@ import sys
 import tempfile
 
 
+HANDOVER = Path(__file__).resolve().with_name("herdr-handover.py")
+ISSUE_KEY = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)-([A-Za-z][A-Za-z-]*?)(?:-[0-9]+)?")
+ROLE_NAMES = {"build": "builder", "review": "reviewer", "screen": "reviewer", "fix": "fixer"}
+
+
 class RunError(Exception):
     pass
 
@@ -88,6 +93,28 @@ def atomic_write(path, data):
 def git(worktree, *args):
     call = subprocess.run(["git", "-C", str(worktree), *args], capture_output=True, text=True, timeout=10)
     return call.stdout.strip() if call.returncode == 0 else None
+
+
+def handover(binary, *args):
+    command = [sys.executable, str(HANDOVER), "--hc", binary, *map(str, args)]
+    call = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    if call.returncode:
+        raise RunError(call.stderr.strip() or f"herdr-handover.py {args[0]} exited {call.returncode}")
+    return json.loads(call.stdout)
+
+
+def visible_names(worktree, key, attempt):
+    issue = ISSUE_KEY.fullmatch(key)
+    if issue:
+        label = f"{issue[1]}-{ROLE_NAMES.get(issue[2].lower(), issue[2])}"
+    else:
+        common = git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        # A linked worktree's folder is named for its task, so use the main checkout's.
+        repo = Path(common).parent.name if common and Path(common).name == ".git" else worktree.name
+        label = key if key.lower().startswith(repo.lower()) else f"{repo}-{key}"
+    label = re.sub(r"[^a-z0-9-]+", "-", label.lower()).strip("-")
+    suffixes = ["", *(f"-{number}" for number in range(2, 10)), f"-{attempt[:8]}"]
+    return [label[:32 - len(suffix)].rstrip("-") + suffix for suffix in suffixes]
 
 
 def read_text(path, description):
@@ -198,6 +225,11 @@ class WorkerRun:
                 raise RunError("Supply a model ID and a lowercase effort level from the routing table")
             if args.codex_state_write:
                 self.check_codex_state_dir()
+            coordination = None
+            if os.environ.get("CODEX_THREAD_ID") and not args.unarmed:
+                claim = handover(self.binary, "register", self.state_dir, self.key, *(["--parent", target] if target else []))
+                coordination = claim["coordination"]
+                target = claim["parent"] or target
             parent = None
             if target:
                 parent_terminal = terminal(self.binary, target)
@@ -205,18 +237,15 @@ class WorkerRun:
                     raise RunError(f"Parent terminal {target} is missing or finished; choose an active coordinator")
                 parent = parent_terminal["address"]
             agent = executable(args.agent)
-            suffix = hashlib.sha256(f"{self.state_dir}/{self.key}".encode("utf-8")).hexdigest()[:16]
-            label = re.sub(r"[._]", "-", self.key.lower())[:11]
             record = {
-                **values, "key": self.key, "name": f"sd-{label}-{suffix}", "parent": parent,
+                **values, "key": self.key, "name": None, "parent": parent, "coordination": coordination,
                 "attempt": secrets.token_hex(16), "token": secrets.token_hex(32), "created_at": now(),
                 "terminal_id": None, "phase": "starting", "result": None,
             }
-            command = self.launch_command(record, agent, spec)
-            # Retrying an uncertain launch can start a duplicate after a lost receipt.
-            self.save(record)
+            if args.unarmed:
+                record["unarmed"] = args.unarmed
             try:
-                receipt = hc(self.binary, *command, timeout=75)
+                receipt = self.launch(record, agent, spec)
                 address = receipt.get("address")
                 if not address:
                     raise CoreError("run", "unknown", "launch receipt is missing its terminal address")
@@ -231,6 +260,19 @@ class WorkerRun:
             record.update(terminal_id=observed["address"], phase="active")
             self.save(record)
             return self.view(record, observed)
+
+    def launch(self, record, agent, spec):
+        names = visible_names(Path(record["worktree"]), self.key, record["attempt"])
+        for name in names:
+            record["name"] = name
+            # Retrying an uncertain launch can start a duplicate after a lost receipt.
+            self.save(record)
+            try:
+                return hc(self.binary, *self.launch_command(record, agent, spec), timeout=75)
+            except CoreError as exc:
+                # Core rejects a taken name before it starts anything.
+                if exc.kind != "name_taken" or name == names[-1]:
+                    raise
 
     def check_codex_state_dir(self):
         for entry in self.state_dir.iterdir():
@@ -255,7 +297,10 @@ class WorkerRun:
             f"{finish}\n"
         )
         if record["parent"] is not None:
-            notify = shlex.join([self.binary, "send", record["parent"], "SUMMARY"])
+            notify = shlex.join([
+                sys.executable, str(Path(__file__).resolve()), "--state", str(self.state_dir), "--hc", self.binary,
+                "notify", self.key, "SUMMARY",
+            ])
             prompt += f"After the result is recorded, replace SUMMARY with a brief outcome and notify the coordinator:\n{notify}\n"
         flags = ["--model", record["model"]]
         if record["agent"] == "codex":
@@ -325,6 +370,16 @@ class WorkerRun:
             self.save(record)
             return self.view(record, observed)
 
+    def notify(self, summary):
+        record = self.read()
+        target = record["parent"]
+        if record.get("coordination"):
+            # A handover can change the coordinator after this worker started.
+            target = json.loads(Path(record["coordination"]).read_text(encoding="utf-8"))["owner"]["terminal"]
+        if target is None:
+            raise RunError(f"Worker {self.key} has no coordinator to notify; its recorded result is kept")
+        return {"notified": target, "receipt": hc(self.binary, "send", target, summary, timeout=100)}
+
     def wait(self, timeout):
         before = self.status()
         if (before["result"] is not None or before["phase"] in {"releasing", "released"}
@@ -339,6 +394,8 @@ class WorkerRun:
         return {**self.status(), "wait": observed}
 
     def release(self):
+        if os.environ.get("CODEX_THREAD_ID"):
+            handover(self.binary, "check")
         with self.locked():
             record = self.read()
             if record["phase"] == "released":
@@ -365,7 +422,7 @@ def main():
     parser.add_argument("--state", required=True, type=Path, help="Private state directory shared by coordinators and workers")
     parser.add_argument("--hc", default="hc", help="Herdr Core executable")
     actions = parser.add_subparsers(dest="action", required=True)
-    for action in ("start", "status", "finish", "wait", "release"):
+    for action in ("start", "status", "finish", "notify", "wait", "release"):
         command = actions.add_parser(action)
         command.add_argument("key", help="Unique worker attempt key")
     start = actions.choices["start"]
@@ -375,12 +432,14 @@ def main():
     start.add_argument("--effort", required=True)
     start.add_argument("--spec-file", type=Path, required=True)
     start.add_argument("--parent", help="Parent ID or name; defaults to HC_TERMINAL_ID if set")
+    start.add_argument("--unarmed", metavar="REASON", help="Dispatch from a Codex coordinator without automatic handover")
     start.add_argument("--codex-state-write", action="store_true", help="Let a Codex worker write to the dedicated workers directory")
     finish = actions.choices["finish"]
     finish.add_argument("--token", required=True)
     finish.add_argument("--outcome", choices=("passed", "findings", "blocked"), required=True)
     finish.add_argument("--revision", required=True)
     finish.add_argument("--report", type=Path, required=True)
+    actions.choices["notify"].add_argument("summary")
     actions.choices["wait"].add_argument("--timeout", type=int, default=45)
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", args.key):
@@ -391,6 +450,8 @@ def main():
         run = WorkerRun(args.state, args.key, executable(args.hc))
         if args.action in {"start", "finish"}:
             output = getattr(run, args.action)(args)
+        elif args.action == "notify":
+            output = run.notify(args.summary)
         elif args.action == "wait":
             output = run.wait(args.timeout)
         else:

@@ -6,7 +6,7 @@ Use this when the user asks to finish the session, clean up its worktree, or sta
 
 - Read the PR's live head, checks, merge state and auto-merge setting. Compare the worktree HEAD with the pushed branch; inspect tracked, untracked and ignored task artifacts.
 - For an Orca issue, inspect its Run and workers. Use the installed `orca-cli` and `orchestration` guides for the current command syntax and recovery rules.
-- For a Herdr issue, inspect the recorded worker keys with `herdr-run.py status` and use the [Herdr cleanup steps](herdr.md#close-the-issue) for terminal and worktree cleanup. Record the batch and worker state paths, the keys and the worktree path in the handoff.
+- For a Herdr issue, inspect the recorded worker keys with `herdr-run.py status` and use the [Herdr cleanup steps](herdr.md#close-the-issue) for terminal and worktree cleanup. Record the batch and worker state paths, the keys and the worktree path in the handoff. Never close a coordinator's terminal while `herdr-handover.py status` shows its handover in progress.
 - If work is still active, determine whether it should continue or the user requested cancellation. Never infer that an idle or unobservable worker has stopped. Resolve ownership before removing its workspace.
 
 ## Preserve the handoff

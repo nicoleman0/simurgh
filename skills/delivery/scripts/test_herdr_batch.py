@@ -55,6 +55,7 @@ class HerdrBatchTest(unittest.TestCase):
             **os.environ,
             "PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}",
             "HERDR_BATCH_TEST_PR": str(self.pr_file),
+            "CODEX_THREAD_ID": "",
         }
 
     def git(self, worktree, *arguments):
