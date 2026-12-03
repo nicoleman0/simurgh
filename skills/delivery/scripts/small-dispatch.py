@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -16,19 +17,63 @@ def route(role, cli):
     raise SystemExit(f"Missing {role} / {cli} / small row in {table.name}")
 
 
+def default_route(role, builder):
+    if role == "build":
+        return builder, *route("Builder", builder)
+    reviewer = {"codex": "claude", "claude": "codex"}[builder]
+    return reviewer, *route("Reviewer", reviewer)
+
+
+def dispatch_herdr(parser, args, worker):
+    if args.role not in {"build", "screen"} or args.reason is not None:
+        parser.error("Herdr dispatch supports the default build and screen routes. See herdr.md for explicit routes.")
+    worker_parser = argparse.ArgumentParser(prog=f"{parser.prog} {args.role} --herdr-core HC --")
+    worker_parser.add_argument("--worktree", required=True, type=Path)
+    worker_parser.add_argument("--name", required=True)
+    worker_parser.add_argument("--spec", required=True, help="Initial worker prompt")
+    launch = worker_parser.parse_args(worker)
+    if not launch.worktree.is_dir():
+        worker_parser.error(f"Worktree directory is missing: {launch.worktree}")
+    if not launch.spec.strip():
+        worker_parser.error("Supply the initial worker prompt with --spec")
+
+    cli, model, effort = default_route(args.role, args.builder)
+    executable = shutil.which(cli)
+    if executable is None:
+        parser.error(f"{cli} is missing from PATH in the coordinator terminal")
+    if cli == "codex":
+        flags = ["--no-daemon", "--model", model, "-c", f"model_reasoning_effort={effort}"]
+    else:
+        flags = ["--model", model, "--effort", effort]
+    hc = args.herdr_core
+    command = [
+        hc, "run", "--bg", "--json", "--name", launch.name,
+        "--cwd", str(launch.worktree.resolve()), "--", os.path.abspath(executable), *flags, "--", launch.spec,
+    ]
+    os.execvp(hc, command)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=["build", "screen", "full-review", "coordinator"])
-    parser.add_argument("--orca", required=True, help="Orca executable selected for this session")
+    runner = parser.add_mutually_exclusive_group(required=True)
+    runner.add_argument("--orca", help="Orca executable selected for this session")
+    runner.add_argument("--herdr-core", help="Herdr Core executable, usually hc")
     parser.add_argument("--builder", choices=["codex", "claude"], default="codex")
     parser.add_argument("--reason", help="Reason for an escalation or explicit route override")
     # Parse the Orca arguments separately so flags such as --worktree pass through unchanged.
     if "--" not in sys.argv[1:]:
-        parser.error("Separate the Orca worker-start arguments with --")
+        if "--help" in sys.argv[1:] or "-h" in sys.argv[1:]:
+            parser.print_help()
+            return
+        parser.error("Separate the worker launch arguments with --")
     boundary = sys.argv.index("--")
     parser_arguments = sys.argv[1:boundary]
     worker = sys.argv[boundary + 1:]
     args = parser.parse_args(parser_arguments)
+    if args.herdr_core is not None:
+        dispatch_herdr(parser, args, worker)
+        return
     custom = any(flag.split("=")[0] in {"--agent", "--model", "--effort", "--terminal"}
                  for flag in worker)
     override = custom or args.role in {"full-review", "coordinator"}
@@ -46,8 +91,7 @@ def main():
             parser.error("Pass --effort for the selected agent")
         print(f"Small issue dispatch: {args.reason}", file=sys.stderr, flush=True)
     else:
-        cli = args.builder if args.role == "build" else {"codex": "claude", "claude": "codex"}[args.builder]
-        model, effort = route("Builder" if args.role == "build" else "Reviewer", cli)
+        cli, model, effort = default_route(args.role, args.builder)
         worker += ["--agent", cli, "--model", model]
         if effort != "n/a":
             worker += ["--effort", effort]

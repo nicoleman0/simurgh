@@ -5,7 +5,8 @@ Use this when the user asks to finish the session, clean up its worktree, or sta
 ## Establish current state
 
 - Read the PR's live head, checks, merge state and auto-merge setting. Compare the worktree HEAD with the pushed branch; inspect tracked, untracked and ignored task artifacts.
-- Inspect the issue's Orca Run and workers. Use the installed `orca-cli` and `orchestration` guides for the current command syntax and recovery rules.
+- For an Orca issue, inspect its Run and workers. Use the installed `orca-cli` and `orchestration` guides for the current command syntax and recovery rules.
+- For a Herdr issue, inspect the worker terminal IDs with `hc get` and use the [Herdr cleanup steps](herdr.md#close-the-issue) for terminal and worktree cleanup. Record terminal IDs and the worktree path in the handoff.
 - If work is still active, determine whether it should continue or the user requested cancellation. Never infer that an idle or unobservable worker has stopped. Resolve ownership before removing its workspace.
 
 ## Preserve the handoff
@@ -19,7 +20,7 @@ Do not promise that a cleared chat will reconnect to Orca. State what a fresh se
 ## Close local resources
 
 - Release completed task workers. For cancellation explicitly requested by the user, stop the exact dispatch and confirm the result before release. Follow receipts; preserve unresolved or user-owned sessions.
-- Remove the identified clean, fully pushed worktree through Orca. If unpublished or unrelated files remain, preserve them or ask about those specific files. Do not force removal to bypass uncertainty.
+- Remove the identified clean, fully pushed worktree through the selected runner's cleanup steps. If unpublished or unrelated files remain, preserve them or ask about those specific files. Do not force removal to bypass uncertainty.
 - Keep the remote branch while the PR is open. Delete local branches only through safe merged-branch handling; squash merges may require retaining them. Do not reset or erase orchestration history.
 - Fetch and fast-forward the main checkout when safe. Preserve unrelated changes and untracked files; do not stash, reset or resolve unrelated conflicts just to make it look clean.
 

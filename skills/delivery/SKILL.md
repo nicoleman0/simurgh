@@ -34,10 +34,12 @@ For multi-issue runs, use the [unattended batch procedure](batch.md).
 
 ## Flow
 
+Choose one runner for the session. Use Orca for the full flow below. If the owner chooses Herdr Desktop for a small issue, use the [Herdr runner](herdr.md) for worktrees, dispatch, waiting and cleanup. Keep the same issue, review and merge gates.
+
 1. **Pick up.** Take a Todo issue that meets the issue rules above; if not, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Move it to In Progress and record the chat and worktree on the issue. Unless the owner already said, ask which CLIs (Codex and Claude) have usage headroom (Orca's usage view; it warns at 80%).
 2. **Design**, only when interfaces or ownership are unclear: `bmad-agent-architect`, `pstack-architect`. Skip for small fixes.
-3. **Build** as an Orca worker in the issue's own Orca worktree (`orca worktree create --linear-issue <ID>`), never as an in-process subagent: `bmad-agent-dev` / `bmad-build`. Build the smallest useful end-to-end slice. Use `pstack-tdd` only when asked or when there is an obvious cheap test target.
-4. **Review** with the other CLI: Codex-built work gets a Claude reviewer, and the reverse. If the independent reviewer is unavailable, hold the review until capacity returns. Start it as an Orca worker (`orchestration` skill). The reviewer reports findings and does not fix them; the builder fixes.
+3. **Build** in the issue's own worktree, using a worker from the selected runner. For Orca, create it with `orca worktree create --linear-issue <ID>`. Use `bmad-agent-dev` / `bmad-build` to build the smallest useful end-to-end slice. Use `pstack-tdd` only when asked or when there is an obvious cheap test target.
+4. **Review** with the other CLI. Codex-built work gets a Claude reviewer, and the reverse. If the independent reviewer is unavailable, hold the review until capacity returns. Start a reviewer in the selected runner. For Orca, use the `orchestration` skill. The reviewer reports findings and the builder fixes them.
    - `small`: a screen first, using the other CLI’s small reviewer row. It reads the diff against the acceptance criteria and reports findings or "clean". Start the full `medium` review only when it reports findings or doubts.
    - `medium`: one reviewer, no subagents. It uses `pstack-interrogate` and checks the diff against the issue's acceptance criteria, plus `pstack-blast-radius` for risky diffs.
    - `large`: the full `bmad-code-review`. Its parallel reviewers run on sonnet; only the lead uses the routing model.
@@ -69,21 +71,21 @@ When the user asks to wrap up, clean up the issue worktree, or start fresh, foll
 ## Coordinator
 
 - Keep the coordinator thin. It sizes, dispatches, integrates and reports. Workers read the code, build and test.
-- Builders, reviewers and fix workers are always Orca workers. The coordinator's own subagents are only for read-only side tasks: searching and summarizing.
+- Builders, reviewers and fix workers run in the selected runner. The coordinator's own subagents are only for read-only side tasks: searching and summarizing.
 - Don't read full diffs, review files or evidence, and don't run analysis in the coordinator. Give that to a worker and read its summary.
 - Write every task spec with: objective; inputs (branch, issue, files, prior findings); boundaries (what not to touch, no subagents unless told); checks to run; output. Short specs lead workers to redo each other's work.
-- Every worker writes its full report to `/tmp/<ISSUE-ID>-<task>.md` and sends `worker_done` with at most 10 lines: outcome, checked revision, findings by severity, check results and report path. The coordinator reads the summary and opens the report only for a finding it must decide on.
+- Every worker writes its full report to `/tmp/<ISSUE-ID>-<task>.md` and sends at most 10 lines: outcome, checked revision, findings by severity, check results and report path. Use Orca's `worker_done` or Herdr's `hc send` to the parent. The coordinator reads the summary and opens the report only for a finding it must decide on.
 - Pass the exact verification command, revision, inputs and a short result to the reviewer. Link the full report for targeted checks. Keep repeated transcripts and CI logs outside prompts. Batch independent reads and run repeated measurements or historical replays in one command that returns a compact summary. Load full output on discrepancies.
 - For a small issue, the current chat coordinates the builder and independent screen directly in the issue worktree. Delegate coordination when sustained supervision, concurrent batch progress or another execution environment warrants it. Give each delegated coordinator one issue.
-- While workers run, end the turn and wait for Orca's wake. Don't poll or re-read their work in full; read the worker's report and the diff summary.
-- Confirm every dispatch started. If the receipt shows `start_unknown`, read the worker's terminal, then resend once or start a fresh worker. Never end the turn on an unconfirmed dispatch.
-- Keep the builder available through review. For a bounded fix on the same change, resume its dispatch with the finding, revision and failing check using Orca’s supported follow-up operation. Start a fresh worker when context is lost, the same check fails twice, the scope changes or the dispatch cannot resume. Release settled workers once their follow-ups are resolved.
+- While workers run in Orca, end the turn and wait for its wake. In Herdr, use the [worker wait and recovery steps](herdr.md#collect-results). Read the worker's report and the diff summary.
+- Confirm every dispatch started. If Orca reports `start_unknown`, read the worker's terminal, then resend once or start a fresh worker. Never end the turn on an unconfirmed dispatch.
+- Keep the builder available through review. For a bounded fix on the same change, use the runner's follow-up command and pass the finding, revision and failing check. Start a fresh worker when context is lost, the same check fails twice, the scope changes or the dispatch cannot resume. Release settled workers once their follow-ups are resolved.
 
 ## Models and effort
 
 Every worker or subagent gets a model and effort from [routing.md](routing.md), chosen by role and size: the issue's size for the build, the task's own size for follow-ups. Never start one on the CLI's default. The owner can override any row in the session.
 
-### Dispatching a small issue
+### Dispatching a small issue in Orca
 
 Use `scripts/small-dispatch.py` for small-issue builder, screen and coordinator starts, including in batches. Pass the Orca executable resolved by the installed Orca skill. The helper reads the default model and effort from the routing table. For example:
 

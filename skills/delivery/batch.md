@@ -1,6 +1,6 @@
 # Unattended batches
 
-The user's batch request supplies the queue or selection rule, issue count, repository, allowed CLIs and whether reviewed PRs may merge. Record those once. Keep separate scopes for source delivery and deployment.
+This procedure uses Orca. The user's batch request supplies the queue or selection rule, issue count, repository, allowed CLIs and whether reviewed PRs may merge. Record those once. Keep separate scopes for source delivery and deployment.
 
 1. Start in the actual runner and profile that will own the work. For a dedicated Codex CLI runner, `-s workspace-write -a never` returns permission failures to the agent. Add the chosen issue worktree root with `--add-dir` if needed. The owner's Orca launch configuration controls Orca-launched agents. Check the effective permissions of the coordinator and first worker. Leave global approval settings alone.
 2. Run `~/.agents/skills/delivery/scripts/github-delivery.sh preflight OWNER/REPO` in the target repository. This checks origin's push destination, gh access, remote reads and a dry-run branch push. The first real issue also exercises worktree creation, worker startup, independent review, push, PR creation and the merge gate. A dry run alone cannot qualify the runner.
