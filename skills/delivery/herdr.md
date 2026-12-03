@@ -5,7 +5,7 @@ Follow the [delivery skill](SKILL.md#flow) for issue state, reviewer independenc
 ## Start in Herdr
 
 1. Open the target repository in a Herdr space. The desktop app uses [Herdr Core](https://herdr.dev/core/), exposed as `hc`. The Core installer usually puts `herdr-core` in `~/.local/bin`, which is the path to choose if Desktop asks for it. Switchyard's [`herdr` runner](https://github.com/nicoleman0/switchyard/blob/main/switchyard/runners/herdr.md) was for the TUI.
-2. Start the coordinator with the owner's model and effort from [routing.md](routing.md). Launch Codex with `--no-daemon` so its commands run inside the Core terminal. Ask the coordinator to use the Herdr runner for the issue.
+2. Start the coordinator with the owner's model and effort from [routing.md](routing.md). Launch Codex with `--no-daemon` so its commands run inside the Core terminal.
 3. When identifying the host or dispatching work, check Core directly. Run `hc --version` and inspect `hc get "$HC_TERMINAL_ID"` when the variable is set. The terminal emulator name does not identify the runner. Verify the terminal is live and its foreground CLI, repository and conversation match this coordinator.
 4. If the inherited ID is missing, stale or belongs to another session, inspect `hc ls --all` and `hc get ID` for live candidates. Use a uniquely verified coordinator as the explicit `herdr-run.py start --parent ID`; check the launched child's parent with `hc get CHILD`. If the match is ambiguous, ask the owner to identify the coordinator tab before dispatch. An armed Codex coordinator skips this step because its terminal is already verified.
 

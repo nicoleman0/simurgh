@@ -1,6 +1,6 @@
 ---
 name: delivery
-description: How tracked work moves from a Linear issue to a merged PR, with BMAD roles, Orca workers, cross-CLI review and Engram memory. Use when starting, building, reviewing or shipping tracked work, coordinating its workers, or wrapping up its session and worktree to start fresh. Skip for quick questions and one-off edits.
+description: How tracked work moves from a Linear issue to a merged PR, with BMAD roles, Herdr or Orca workers, cross-CLI review and Engram memory. Use when starting, building, reviewing or shipping tracked work, coordinating its workers, or wrapping up its session and worktree to start fresh. Skip for quick questions and one-off edits.
 ---
 
 # Delivery
@@ -9,9 +9,15 @@ The project's `AGENTS.md` holds what is specific to it: Linear team and template
 
 For multi-issue runs, use the [unattended batch procedure](batch.md).
 
+## Runner selection
+
+Use Linear directly to browse the backlog or recommend an issue. When work needs a worktree or worker, use the owner's explicit choice for this task, then their configured default. If neither is set, ask which runner to use.
+
+For Herdr Desktop, follow the [Herdr guide](herdr.md). For Orca, follow the Orca instructions below. Load only the selected runner's skills. Both runners use the same issue, review and merge gates.
+
 ## Sources of truth
 
-- **Linear**: scope, priority and work state. Codex uses its Linear plugin; any agent can use `orca linear` (see the `orca-linear` skill).
+- **Linear**: scope, priority and work state. Codex uses its Linear plugin. In an Orca run, agents can also use `orca linear` with the `orca-linear` skill.
 - **BMAD artifacts** (`_bmad-output/`): PRDs, architecture, epics and stories, when the project uses BMAD.
 - **Engram**: durable decisions and findings that are costly to rediscover. Save conclusions, not events.
 
@@ -34,9 +40,7 @@ For multi-issue runs, use the [unattended batch procedure](batch.md).
 
 ## Flow
 
-Use the runner the owner selected. Follow the [Herdr guide](herdr.md) for Herdr worktrees, dispatch, waiting and cleanup. The issue, review and merge gates apply to both runners.
-
-1. **Pick up.** Take a Todo issue that meets the issue rules above; if not, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Move it to In Progress and record the chat and worktree on the issue. A Codex coordinator in Herdr arms [automatic handover](herdr.md#automatic-handover) now, before its first dispatch. Unless the owner already said, ask which CLIs (Codex and Claude) have usage headroom (Orca's usage view; it warns at 80%).
+1. **Pick up.** Take a Todo issue that meets the issue rules above; if not, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Move it to In Progress and record the chat and worktree on the issue. A Codex coordinator in Herdr arms [automatic handover](herdr.md#automatic-handover) now, before its first dispatch. Unless the owner already said, ask which CLIs (Codex and Claude) have usage headroom.
 2. **Design**, only when interfaces or ownership are unclear: `bmad-agent-architect`, `pstack-architect`. Skip for small fixes.
 3. **Build** in the issue's own worktree, using a worker from the selected runner. For Orca, create it with `orca worktree create --linear-issue <ID>`. Use `bmad-agent-dev` / `bmad-build` to build the smallest useful end-to-end slice. Use `pstack-tdd` only when asked or when there is an obvious cheap test target.
 4. **Review** with the other CLI. Codex-built work gets a Claude reviewer, and the reverse. If the independent reviewer is unavailable, hold the review until capacity returns. Start a reviewer in the selected runner. For Orca, use the `orchestration` skill. The reviewer reports findings and the builder fixes them.
@@ -62,7 +66,7 @@ When the user asks to wrap up, clean up the issue worktree, or start fresh, foll
 
 | Role | Default CLI | Skills |
 |---|---|---|
-| Coordinator | the one talking to the owner | this skill, `orchestration` |
+| Coordinator | the one talking to the owner | this skill, plus `orchestration` for Orca |
 | PM / spec | either | `bmad-agent-pm`, `bmad-spec`, `bmad-create-epics-and-stories` |
 | Architect | either | `bmad-agent-architect`, `pstack-architect` |
 | Builder | Codex or Claude | `bmad-agent-dev`, `bmad-build`, `pstack-tdd` |
@@ -99,7 +103,7 @@ Select a Claude builder with `--builder claude`. For a full review, delegated co
 
 ## Cross-CLI review with Orca
 
-Orchestration must be on (Orca: Settings, Experimental). `--effort` requires `--model`.
+Orca's usage view warns at 80%. Enable orchestration in Orca under Settings, Experimental. `--effort` requires `--model`.
 
 ```bash
 orca orchestration run-create --objective "<ISSUE-ID>: review"
