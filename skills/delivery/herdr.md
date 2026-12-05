@@ -39,16 +39,17 @@ The sidebar shows a worker's issue and role, such as `eng-123-builder` or `eng-1
 
 ## Automatic handover
 
-A Codex coordinator moves to a fresh terminal when its context is half full. Arm it once at pickup with its own model and effort. `herdr-run.py start` refuses a Codex coordinator that is not armed.
+A Codex coordinator moves to a fresh terminal when its context is half full. Arm it once at pickup. `herdr-run.py start` refuses a Codex coordinator that is not armed.
 
 ```sh
-"$scripts/herdr-handover.py" arm --model "$model" --effort "$effort"
+"$scripts/herdr-handover.py" arm
 ```
 
 - **Identity.** Arming finds the one working Codex terminal in this session's folder. It ignores the inherited terminal ID. A one-time check message must then arrive in this session's own record before dispatch opens. If several terminals match, ask the owner and pass `--terminal ID`.
 - **Trigger.** A local process follows Core events and reads this session's token counts. It uses no model. Dispatch is held once context reaches the threshold (`--threshold`, default 0.5).
 - **Boundary.** Nothing moves until every tracked worker has a recorded result and has ended its turn. A running child terminal that is not tracked also holds the handover. Then the coordinator is asked for a handoff with its owner approvals and next action.
-- **Transfer.** The successor starts with the armed model and effort and the current session's approval and sandbox settings. It takes over once with a one-time token. It is already armed. Worker messages follow the current coordinator.
+- **Transfer.** The successor starts with the model, effort, approval and sandbox settings recorded in the original's latest Codex turn. It takes over once with a one-time token. It is already armed. Worker messages follow the current coordinator.
+- **Cleanup.** After adoption is recorded, the runner closes the original terminal if it is still idle at the handoff and its live children can outlive it. The original conversation can still be resumed from Codex history.
 - **Failure.** The original stays in charge and dispatch reopens if the successor exits, misses ten minutes or cannot start. After fixing the cause, run `arm --retry`. New owner input after the handoff cancels that attempt, and one more follows with a new handoff.
 
 State is in `~/.local/state/simurgh/handover`, or `SIMURGH_HANDOVER_STATE`. A sandboxed coordinator needs write access to it. `herdr-handover.py status` shows the phase and what it is waiting for. `--unarmed REASON` on `herdr-run.py start` dispatches without handover when arming cannot work.

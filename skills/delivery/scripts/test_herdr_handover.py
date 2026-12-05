@@ -71,11 +71,19 @@ class SessionRecordTest(unittest.TestCase):
             return "turn_context", {"approval_policy": "on-request", "approvals_reviewer": "user",
                                     "sandbox_policy": {"type": "read-only"}, **changes}
         self.write(self.meta(), context(approval_policy="never"), context())
-        self.assertEqual(herdr_handover.permission_flags(self.rollout),
+        self.assertEqual(herdr_handover.permission_flags(herdr_handover.latest_context(self.rollout)),
                          ["-a", "on-request", "-s", "read-only", "-c", 'approvals_reviewer="user"'])
         self.write(self.meta(), context(approval_policy={"granular": {}}))
         with self.assertRaisesRegex(RunError, "Cannot reproduce"):
-            herdr_handover.permission_flags(self.rollout)
+            herdr_handover.permission_flags(herdr_handover.latest_context(self.rollout))
+
+    def test_successor_model_and_effort_come_from_the_latest_turn(self):
+        self.write(self.meta(), ("turn_context", {"model": "gpt-6.2-sol", "effort": "high"}),
+                   ("turn_context", {"model": "gpt-6.2-astra", "effort": "medium"}))
+        self.assertEqual(herdr_handover.model_flags(herdr_handover.latest_context(self.rollout)),
+                         ["--model", "gpt-6.2-astra", "-c", "model_reasoning_effort=medium"])
+        with self.assertRaisesRegex(RunError, "current model and effort"):
+            herdr_handover.model_flags({"model": "gpt-6.2-astra"})
 
     def test_handoff_needs_every_section_and_no_credentials(self):
         handover = herdr_handover.Handover(self.home, "hc", self.home, "name")

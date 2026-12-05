@@ -38,7 +38,7 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# Codex session records. Only token counts, turn IDs and permission settings leave these functions.
+# Codex session records. Read only the metadata needed for a handover.
 
 def tail_lines(path):
     with path.open("rb") as source:
@@ -106,9 +106,20 @@ def received(rollout, text):
     return False
 
 
-def permission_flags(rollout):
+def latest_context(rollout):
+    return next((payload for kind, payload in events(rollout) if kind == "turn_context"), {})
+
+
+def model_flags(context):
+    model, effort = context.get("model"), context.get("effort")
+    if (not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*", model)
+            or not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", effort)):
+        raise RunError("Cannot read the coordinator's current model and effort from the Codex session")
+    return ["--model", model, "-c", f"model_reasoning_effort={effort}"]
+
+
+def permission_flags(context):
     """Give the successor the permissions its predecessor has now."""
-    context = next((payload for kind, payload in events(rollout) if kind == "turn_context"), {})
     sandbox = context.get("sandbox_policy") or {}
     approval, mode, reviewer = context.get("approval_policy"), sandbox.get("type"), context.get("approvals_reviewer")
     if approval not in ("on-request", "never", "untrusted") or mode not in ("read-only", "workspace-write", "danger-full-access"):
@@ -321,7 +332,10 @@ class Handover:
             last = state["history"][-1] if state["history"] else None
             if last and last["token"] == digest(token) and state["owner"]["thread"] == thread:
                 self.ensure_watcher(state)
-                return self.briefing(state, last, "already")
+                briefing = self.briefing(state, last, "already")
+                if "retirement" in last:
+                    briefing["retirement"] = self.retire_predecessor(state, last)
+                return briefing
             pending = state["pending"]
             if state["phase"] not in {"launching", "awaiting"} or not pending or (
                     pending["token"] != digest(token) or time.time() > pending["deadline"]):
@@ -346,25 +360,66 @@ class Handover:
         return herdr_run.hc(self.binary, "ls", "--all", "--label", f"simurgh-coordinator={pending['attempt']}")["terminals"]
 
     def transfer_blocker(self, state):
-        turn, ended = last_turn(Path(state["owner"]["rollout"]))
-        if turn != state["handoff"]["turn"] or not ended:
+        observed = self.owner_terminal(state)
+        if observed is None or self.idle(state, observed) != state["handoff"]["turn"]:
             return "the original coordinator became active after its handoff"
         reasons = self.unsettled(state)
         return f"workers became active: {'; '.join(reasons)}" if reasons else None
 
     def take_over(self, state, observed, thread, rollout, cwd):
         self.ensure_watcher(state)
-        entry = {"generation": state["generation"], "terminal": state["owner"]["terminal"],
-                 "thread": state["owner"]["thread"], "token": state["pending"]["token"], "handoff": state["handoff"],
-                 "adopted_at": herdr_run.now()}
+        entry = {**state["owner"], "generation": state["generation"], "token": state["pending"]["token"],
+                 "handoff": state["handoff"], "adopted_at": herdr_run.now(), "retirement": {"state": "pending"}}
         state["history"].append(entry)
         state.update(
             owner={"terminal": observed["address"], "created_ms": observed["created_ms"], "thread": thread,
                    "pid": program_pid(observed), "rollout": str(rollout), "cwd": cwd},
             generation=state["generation"] + 1, pending=None, handoff=None, request=None, attempts=0,
         )
+        briefing = self.briefing(state, entry, "now")
         self.set_phase(state, "armed")
-        return self.briefing(state, entry, "now")
+        briefing["retirement"] = self.retire_predecessor(state, entry)
+        return briefing
+
+    def retire_predecessor(self, state, entry):
+        retirement = entry["retirement"]
+        if retirement["state"] != "pending":
+            return retirement
+        try:
+            reason = self.close_predecessor(state, entry)
+            retirement = {"state": "kept", "reason": reason} if reason else {"state": "closed"}
+            entry["retirement"] = retirement
+            self.save(state)
+        except (CoreError, OSError) as exc:
+            # Adoption already succeeded. A later check can retry the cleanup.
+            retirement = {"state": "pending", "reason": str(exc)}
+        return retirement
+
+    def close_predecessor(self, state, entry):
+        address = entry["terminal"]
+        if address == state["owner"]["terminal"]:
+            return "the original terminal is in use by the current coordinator"
+        observed = self.get(address)
+        if observed is None:
+            return None
+        if observed["created_ms"] != entry["created_ms"]:
+            return "the original terminal identity changed"
+        if observed["state"] == "live":
+            former = {"owner": entry}
+            if any(child.get("die_with_parent") for child in self.children(former)):
+                return "a live child still depends on the original terminal"
+            observed = self.owner_terminal(former)
+            if observed is None or self.idle(former, observed) != entry["handoff"]["turn"]:
+                return "the original coordinator is no longer idle at its handoff"
+            herdr_run.hc(self.binary, "kill", address, caller=state["owner"]["terminal"])
+            observed = self.get(address)
+        if observed is not None:
+            if observed["created_ms"] != entry["created_ms"]:
+                return "the original terminal identity changed"
+            if observed["state"] != "finished":
+                raise CoreError("kill", "stopping", f"terminal {address} is still stopping")
+            herdr_run.hc(self.binary, "rm", address, caller=state["owner"]["terminal"])
+        return None
 
     def briefing(self, state, entry, adopted):
         text = Path(entry["handoff"]["path"]).read_text(encoding="utf-8")
@@ -404,6 +459,8 @@ class Handover:
             if observed is None:
                 self.set_phase(state, "unbound", "the bound Codex process is no longer in its terminal")
                 return None
+            if state["history"] and "retirement" in state["history"][-1]:
+                self.retire_predecessor(state, state["history"][-1])
             rollout = Path(state["owner"]["rollout"])
             if phase == "binding":
                 if state.get("nonce") and received(rollout, state["nonce"]):
@@ -450,7 +507,8 @@ class Handover:
 
     def prepare_launch(self, state):
         try:
-            flags = permission_flags(Path(state["owner"]["rollout"]))
+            context = latest_context(Path(state["owner"]["rollout"]))
+            flags = model_flags(context) + permission_flags(context)
             codex = herdr_run.executable("codex")
         except RunError as exc:
             return self.fail(state, str(exc))
@@ -474,8 +532,7 @@ class Handover:
             "--cwd", state["owner"]["cwd"], "--parent", state["owner"]["terminal"],
             "--outlive-parent", "--no-notify", "--label", f"simurgh-coordinator={attempt}",
             *(["--label", f"herdr.space={space}"] if space else []),
-            "--", codex, "--no-daemon", "--model", state["model"], "-c", f"model_reasoning_effort={state['effort']}",
-            *flags, "--add-dir", str(self.state_dir), "--", prompt,
+            "--", codex, "--no-daemon", *flags, "--add-dir", str(self.state_dir), "--", prompt,
         ]
 
     def check_successor(self, state, startup):
@@ -640,8 +697,6 @@ def existing_workers(folders, terminal):
 
 
 def arm(args, thread):
-    if args.model.startswith("-") or "luna" in args.model.lower() or not re.fullmatch(r"[a-z][a-z0-9-]*", args.effort):
-        raise RunError("Supply the coordinator's model (never Luna) and a lowercase effort")
     if not 0 < args.threshold < 1:
         raise RunError("--threshold must be between 0 and 1")
     rollout, cwd = find_rollout(args.codex_home, thread)
@@ -651,7 +706,7 @@ def arm(args, thread):
         with handover.locked():
             state = handover.read()
             handover.require_owner(state, thread)
-            state.update(model=args.model, effort=args.effort, threshold=args.threshold)
+            state["threshold"] = args.threshold
             for entry in existing_workers(args.workers, state["owner"]["terminal"]):
                 if entry not in state["workers"]:
                     state["workers"].append(entry)
@@ -678,7 +733,7 @@ def arm(args, thread):
         }
         if state.get("phase") in TRANSFER_PHASES:
             raise RunError(f"{owner['terminal']} is already handing over")
-        state.update(owner=owner, model=args.model, effort=args.effort, threshold=args.threshold, attempts=0,
+        state.update(owner=owner, threshold=args.threshold, attempts=0,
                      pending=None, handoff=None, request=None, nonce=None, deadline=time.time() + BIND_SECONDS,
                      adopt_seconds=ADOPT_SECONDS)
         for entry in existing_workers(args.workers, owner["terminal"]):
@@ -721,8 +776,7 @@ def command(args):
         if handover is not None:
             return handover.register(args.folder, args.key, thread)
         if args.parent:
-            raise RunError("Automatic handover is not armed. Run herdr-handover.py arm --model MODEL --effort EFFORT with the "
-                           "coordinator's own values, or pass --unarmed REASON to start")
+            raise RunError("Automatic handover is not armed. Run herdr-handover.py arm, or pass --unarmed REASON to start")
         return {"coordination": None, "parent": None}
     if handover is None:
         raise RunError("This Codex session has no armed handover")
@@ -737,8 +791,9 @@ def main():
     parser.add_argument("--codex-home", type=Path, default=Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex"))
     actions = parser.add_subparsers(dest="action", required=True)
     start = actions.add_parser("arm", help="bind this Codex session to its terminal and watch its context")
-    start.add_argument("--model", required=True, help="coordinator model for the successor")
-    start.add_argument("--effort", required=True)
+    # Previously required by arm; existing launch commands can still pass them.
+    start.add_argument("--model", help=argparse.SUPPRESS)
+    start.add_argument("--effort", help=argparse.SUPPRESS)
     start.add_argument("--terminal", help="this coordinator's terminal, when it cannot be identified")
     start.add_argument("--threshold", type=float, default=0.5)
     start.add_argument("--workers", type=Path, action="append", default=[], help="existing herdr-run.py state directory")

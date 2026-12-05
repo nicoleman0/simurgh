@@ -64,9 +64,11 @@ class FakeCodex:
         folder.mkdir(parents=True, exist_ok=True)
         self.rollout = folder / f"rollout-2026-01-01T00-00-00-{self.thread}.jsonl"
         self.log = root / f"codex-{os.environ['HC_TERMINAL_ID']}.jsonl"
+        self.settings_file = root / f"settings-{os.environ['HC_TERMINAL_ID']}.json"
+        model = arguments[arguments.index("--model") + 1] if "--model" in arguments else "initial-model"
+        effort = next((arg.split("=", 1)[1] for arg in arguments if arg.startswith("model_reasoning_effort=")), "high")
+        self.settings = {"model": model, "effort": effort}
         self.write("session_meta", id=self.thread, cwd=os.getcwd(), source="cli")
-        self.write("turn_context", approval_policy="on-request", approvals_reviewer="user",
-                   sandbox_policy={"type": "workspace-write", "network_access": True})
         self.record(thread=self.thread)
 
     def write(self, kind, **payload):
@@ -89,6 +91,9 @@ class FakeCodex:
         turn = str(uuid4())
         report_status("working", "codex")
         self.write("event_msg", type="task_started", turn_id=turn)
+        settings = json.loads(self.settings_file.read_text()) if self.settings_file.exists() else self.settings
+        self.write("turn_context", approval_policy="on-request", approvals_reviewer="user",
+                   sandbox_policy={"type": "workspace-write", "network_access": True}, **settings)
         self.write("response_item", type="message", role="user", content=[{"type": "input_text", "text": text}])
         self.record(message=text)
         self.respond(text)
@@ -229,8 +234,7 @@ class FixtureTest(IsolatedCoreTest):
         return [entry for entry in self.log(address) if "command" in entry][-len(commands):]
 
     def arm_command(self, *extra):
-        return [sys.executable, str(SCRIPTS / "herdr-handover.py"), "--hc", self.core, "arm",
-                "--model", "fixture-model", "--effort", "medium", *extra]
+        return [sys.executable, str(SCRIPTS / "herdr-handover.py"), "--hc", self.core, "arm", *extra]
 
     def start_command(self, key):
         spec = self.root / "spec.md"
@@ -275,7 +279,7 @@ class FixtureTest(IsolatedCoreTest):
 class HerdrHandoverTest(FixtureTest):
     def test_transfers_once_at_a_settled_boundary_and_rearms_the_successor(self):
         self.arm()
-        again, = self.tell(self.owner, self.arm_command())
+        again, = self.tell(self.owner, self.arm_command("--model", "outdated-model", "--effort", "low"))
         self.assertEqual(json.loads(again["out"])["phase"], "armed")
         self.assertFalse([e for e in self.log(self.decoy) if "message" in e], "the stale terminal got input")
         self.assertEqual(len(self.labelled(f"simurgh-handover={next(self.state.glob('*.json')).stem}")), 1)
@@ -284,6 +288,8 @@ class HerdrHandoverTest(FixtureTest):
         self.assertEqual((worker["name"], worker["parent"]), ("eng-9-builder", self.owner))
 
         (self.root / "answer-handoff").touch()
+        (self.root / f"settings-{self.owner}.json").write_text(json.dumps({"model": "latest-model", "effort": "medium"}))
+        self.hc("keep", self.owner)
         self.set_tokens(60_000)
         held, = self.tell(self.owner, ["true"])
         self.phase("due")
@@ -312,23 +318,22 @@ class HerdrHandoverTest(FixtureTest):
 
         briefing = json.loads(self.runs(successor, "adopt")[0]["out"])
         self.assertIn("approval-7", briefing["handoff"])
+        self.assertEqual(briefing["retirement"], {"state": "closed"})
         kept, = briefing["workers"]
         self.assertEqual(Path(kept["report_copy"]).read_text(), "ENG-9-build-1 report\n")
         arguments = next(e["arguments"] for e in self.log(successor) if "arguments" in e)
-        for pair in (["--model", "fixture-model"], ["-c", "model_reasoning_effort=medium"], ["-a", "on-request"],
+        for pair in (["--model", "latest-model"], ["-c", "model_reasoning_effort=medium"], ["-a", "on-request"],
                      ["-s", "workspace-write"], ["-c", 'approvals_reviewer="user"']):
             self.assertIn(" ".join(pair), " ".join(arguments))
         self.assertIn("--no-daemon", arguments)
 
-        # The original is intact but can no longer act.
-        self.assertEqual(self.hc("get", self.owner)["state"], "live")
+        self.assertNotIn(self.owner, [item["address"] for item in self.hc("ls", "--all")["terminals"]])
         self.assertEqual(self.hc("get", self.decoy)["state"], "live")
-        late, batch = self.tell(
-            self.owner, self.start_command("ENG-9-fix-1"),
-            [sys.executable, SCRIPTS / "herdr-batch.py", "--state", self.handed_batch(), "claim", "--issue", "ENG-9",
-             "--worktree", self.repo])
-        self.assertIn(f"Coordination moved to {successor}", late["err"])
-        self.assertIn(f"Coordination moved to {successor}", batch["err"])
+        original_thread = self.log(self.owner)[0]["thread"]
+        moved = f"Coordination moved to {successor}"
+        self.run_command("env", f"CODEX_THREAD_ID={original_thread}", *self.start_command("ENG-9-fix-1"), reject=moved)
+        self.run_command("env", f"CODEX_THREAD_ID={original_thread}", sys.executable, SCRIPTS / "herdr-batch.py",
+                         "--state", self.handed_batch(), "claim", "--issue", "ENG-9", "--worktree", self.repo, reject=moved)
         self.assertEqual(self.labelled("simurgh-worker=ENG-9-fix-1"), [])
 
         # Its next worker reports to the successor, which hands over in turn.
@@ -339,7 +344,7 @@ class HerdrHandoverTest(FixtureTest):
         self.assertIn("ENG-9-review-1 summary", "".join(e.get("message", "") for e in self.log(successor)))
         self.assertNotIn("ENG-9-review-1 summary", "".join(e.get("message", "") for e in self.log(self.owner)))
         self.until(lambda: self.labelled("simurgh-worker=ENG-9-fix-1"), "second next action")
-        self.assertEqual(len(self.successors()), 2)
+        self.assertEqual(self.successors(), [state["owner"]["terminal"]])
 
     def handed_batch(self):
         path = self.root / "batch.json"
@@ -368,6 +373,7 @@ class HerdrHandoverTest(FixtureTest):
         state = self.phase("failed")
         self.assertIn("exited before it took over", state["reason"])
         self.assertEqual((state["owner"]["terminal"], state["generation"]), (self.owner, 0))
+        self.assertEqual(self.hc("get", self.owner)["state"], "live")
         self.until(lambda: any("handover failed" in e.get("message", "") for e in self.log(self.owner)), "failure notice")
         time.sleep(3)
         self.assertEqual(len(self.successors()), 1, "a failure must not relaunch by itself")
