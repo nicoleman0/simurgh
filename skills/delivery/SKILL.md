@@ -80,7 +80,7 @@ When the user asks to wrap up, clean up the issue worktree, or start fresh, foll
 - Write every task spec with: objective; inputs (branch, issue, files, prior findings); boundaries (what not to touch, no subagents unless told); checks to run; output. Short specs lead workers to redo each other's work.
 - Every worker writes its full report to the assigned path and sends at most 10 lines with its outcome, checked revision, findings by severity, check results and report path. Use Orca's `worker_done` or record the result with `herdr-run.py finish` before sending the summary to the Herdr parent. The coordinator reads the summary and opens the report only for a finding it must decide on.
 - Pass the exact verification command, revision, inputs and a short result to the reviewer. Link the full report for targeted checks. Keep repeated transcripts and CI logs outside prompts. Batch independent reads and run repeated measurements or historical replays in one command that returns a compact summary. Load full output on discrepancies.
-- The chat talking to the owner coordinates delivery. It can run two independent issues at once, each in its own worktree. Dispatch each builder, independent reviewer and fix worker directly from this coordinator, regardless of issue size. Start a separate issue coordinator only when the owner explicitly requests one.
+- The chat talking to the owner coordinates delivery. The owner chooses how many issues to take on and how many to run concurrently. Use a separate worktree for each active issue. Dispatch each builder, independent reviewer and fix worker directly from this coordinator, regardless of issue size. Start a separate issue coordinator only when the owner explicitly requests one.
 - On every runner, dispatch the ready work and confirm each start once, then end the coordinator turn. Resume on the worker's completion or blocker message, an owner request, or recovery after interruption. Never poll a working builder or reviewer for progress, including through shell loops, timed waits, session polls or repeated screen reads. On wake, collect the recorded result. See [Herdr recovery](herdr.md#collect-results) for missing receipts.
 - When a message or a refused dispatch says handover is due, follow its instructions and end the turn. After a handover, the original coordinator does not dispatch, merge, release or send follow-ups.
 - Confirm every dispatch started. If Orca reports `start_unknown`, read the worker's terminal, then resend once or start a fresh worker. Never end the turn on an unconfirmed dispatch.
@@ -116,5 +116,4 @@ End the turn after starting the worker. On wake, run `orca orchestration check -
 
 ## Limits
 
-- Keep few issues in Todo and normally 1 or 2 In Progress.
 - Priorities are guidance. Features need not wait for feedback or rollout.
