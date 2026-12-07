@@ -279,7 +279,7 @@ class WorkerRun:
             issue, role = ownership(self.key)
             coordination = None
             if os.environ.get("CODEX_THREAD_ID") and not args.unarmed:
-                claim = handover(self.binary, "register", self.state_dir, self.key, *(["--parent", target] if target else []))
+                claim = handover(self.binary, "register", self.state_dir, self.key, *(["--parent", args.parent] if args.parent else []))
                 coordination = claim["coordination"]
                 target = claim["parent"] or target
             parent = None

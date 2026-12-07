@@ -652,7 +652,9 @@ class Handover:
 
 def coordinations(args):
     for path in sorted(args.state.glob("*.json")) if args.state.is_dir() else []:
-        yield Handover(args.state, args.hc, args.codex_home, path.stem)
+        # Batch manifests may share this directory with the digest-named handovers.
+        if re.fullmatch(r"[0-9a-f]{16}", path.stem):
+            yield Handover(args.state, args.hc, args.codex_home, path.stem)
 
 
 def lookup(args, thread):
@@ -775,9 +777,9 @@ def command(args):
     if args.action == "register":
         if handover is not None:
             return handover.register(args.folder, args.key, thread)
-        if args.parent:
-            raise RunError("Automatic handover is not armed. Run herdr-handover.py arm, or pass --unarmed REASON to start")
-        return {"coordination": None, "parent": None}
+        if os.environ.get("HC_TERMINAL_ID") and not args.parent:
+            raise RunError("Pass --parent with the verified coordinator terminal for worker notifications")
+        return {"coordination": None, "parent": args.parent}
     if handover is None:
         raise RunError("This Codex session has no armed handover")
     return handover.handoff(args.file, thread)

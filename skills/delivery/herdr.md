@@ -19,18 +19,18 @@ mkdir -p "$(dirname "$worktree")"
 git worktree add -b codex/eng-123 "$worktree" origin/main
 ```
 
-Give the builder and reviewer their own scope, the exact worktree, the checks and a report path. The prompt gives each worker the commands that record its result and notify the current coordinator. Tell it to stay available for follow-up. Reviewers report findings and leave edits to the builder.
+Pass the verified coordinator terminal with `--parent ID` on each dispatch in the default compaction workflow. Give the builder and reviewer their own scope, the exact worktree, the checks and a report path. The prompt gives each worker the commands that record its result and notify the current coordinator. Tell it to stay available for follow-up. Reviewers report findings and leave edits to the builder.
 
 Use these shortcuts for an attended small issue. They start tracked workers with the default route. For larger issues, or any unattended issue, use the [tracked worker commands below](#run-an-unattended-batch) and select the route from [routing.md](routing.md).
 
 ```sh
 dispatch="$HOME/.agents/skills/delivery/scripts/small-dispatch.py"
 "$dispatch" build --herdr-core hc --builder codex -- \
-  --state "$workers" --key ENG-123-build-1 --worktree "$worktree" --spec-file "$build_spec"
+  --parent "$parent" --state "$workers" --key ENG-123-build-1 --worktree "$worktree" --spec-file "$build_spec"
 
 # Once the build is ready for independent review, set the review spec to that revision.
 "$dispatch" screen --herdr-core hc --builder codex -- \
-  --state "$workers" --key ENG-123-screen-1 --worktree "$worktree" --spec-file "$review_spec"
+  --parent "$parent" --state "$workers" --key ENG-123-screen-1 --worktree "$worktree" --spec-file "$review_spec"
 ```
 
 Use `--builder claude` on both dispatches for a Claude build and a Codex screen. For an explicit route, such as an escalated screen or a fresh fix worker, use the appropriate row in [routing.md](routing.md) and record the reason on the issue. Start it with `herdr-run.py start`. Use the opposite CLI for independent review.
@@ -39,7 +39,7 @@ The sidebar shows a worker's issue and role, such as `eng-123-builder` or `eng-1
 
 ## Automatic handover
 
-A Codex coordinator moves to a fresh terminal when its context is half full. Arm it once at pickup. `herdr-run.py start` refuses a Codex coordinator that is not armed.
+Codex normally compacts in the same terminal and workers keep reporting there. To opt into a fresh coordinator when context is half full, arm handover at pickup.
 
 ```sh
 "$scripts/herdr-handover.py" arm
@@ -105,7 +105,7 @@ For the current issue, fetch the recorded base and make one linked issue worktre
 ```sh
 "$scripts/herdr-batch.py" --state "$batch" claim --issue "$issue" --worktree "$worktree" &&
   "$scripts/herdr-run.py" --state "$workers" start "$key" \
-    --worktree "$worktree" --agent "$agent" --model "$model" --effort "$effort" --spec-file "$spec_file"
+    --parent "$parent" --worktree "$worktree" --agent "$agent" --model "$model" --effort "$effort" --spec-file "$spec_file"
 ```
 
 After the worker sends its completion message, collect the durable result.

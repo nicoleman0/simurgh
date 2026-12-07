@@ -444,12 +444,18 @@ class HerdrHandoverTest(FixtureTest):
         self.until(lambda: self.coordination()["generation"] == 1, "adoption after a lost receipt")
         self.assertEqual(len(self.successors()), 1)
 
-    def test_unarmed_dispatch_and_wrong_identity_are_refused(self):
-        refused, explicit = self.tell(
+    def test_unarmed_dispatch_succeeds_and_wrong_identity_is_refused(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "batch.json").write_text("{}")
+        missing, default, explicit = self.tell(
             self.owner, self.start_command("ENG-9-build-1"),
+            [*self.start_command("ENG-9-build-1"), "--parent", self.owner],
             [*self.start_command("ENG-9-build-2"), "--unarmed", "fixture reason"])
-        self.assertIn("Automatic handover is not armed", refused["err"])
+        self.assertIn("verified coordinator terminal", missing["err"])
+        self.assertEqual(default["code"], 0, default["err"])
+        self.assertEqual(json.loads(default["out"])["parent"], self.owner)
         self.assertEqual(json.loads(explicit["out"])["unarmed"], "fixture reason")
+        (self.state / "batch.json").unlink()
         # A terminal that does not show this session never receives its check message.
         wrong, = self.tell(self.owner, self.arm_command("--terminal", self.decoy))
         self.assertEqual(wrong["code"], 0, wrong["err"])
