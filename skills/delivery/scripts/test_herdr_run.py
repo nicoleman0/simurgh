@@ -33,7 +33,7 @@ class FakeCore:
                 self.worker = {
                     "address": "t1", "name": args[args.index("--name") + 1],
                     "cwd": args[args.index("--cwd") + 1], "labels": labels, "state": "live",
-                    "status": "done", "argv": args[args.index("--") + 1:],
+                    "status": {"state": "working"}, "argv": args[args.index("--") + 1:],
                 }
             if self.lose_receipt:
                 raise herdr_run.CoreError("run", "unknown", "no valid JSON receipt")
@@ -103,6 +103,17 @@ class TestWorkerRun(unittest.TestCase):
         self.args.model = "different-model"
         with self.assertRaisesRegex(herdr_run.RunError, "already has different inputs"):
             self.runner.start(self.args)
+
+    def test_codex_worker_opts_out_of_hooks_and_requires_startup_evidence(self):
+        started = self.runner.dispatch(self.args)
+        argv = self.core.worker["argv"]
+        self.assertEqual(argv[argv.index("--disable") + 1], "hooks")
+        self.core.worker["status"] = None
+        with patch.object(herdr_run.time, "monotonic", side_effect=[0, 1, 100]), patch.object(herdr_run.time, "sleep"):
+            with self.assertRaisesRegex(herdr_run.RunError, "Startup unconfirmed"):
+                self.runner.start(self.args)
+        self.assertEqual(self.runner.read()["attempt"], started["attempt"])
+        self.assertFalse(any(command == "keys" for command, _ in self.core.operations))
 
     def test_names_show_issue_and_role_and_only_collisions_get_a_suffix(self):
         def first(key, worktree=self.worktree):

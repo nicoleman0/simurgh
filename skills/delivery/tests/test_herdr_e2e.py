@@ -37,9 +37,12 @@ def worker_fixture(cli, arguments, root):
     model_flag, model = arguments[:2]
     assert model_flag == "--model" and model == f"fixture-{cli}"
     if cli == "codex":
-        assert arguments[2:-1] == ["--no-daemon", "-c", "model_reasoning_effort=medium", "--"]
+        assert arguments[2:-1] == ["--no-daemon", "--disable", "hooks", "-c", "model_reasoning_effort=medium", "--"]
     else:
         assert arguments[2:-1] == ["--effort", "low", "--"]
+    if cli == "codex":
+        sys.stdout.write("\x1b]7501;state=working:app=codex\x1b\\")
+        sys.stdout.flush()
     prompt = arguments[-1]
     spec = json.loads(prompt.splitlines()[0])
     assert Path.cwd() == Path(spec["worktree"])

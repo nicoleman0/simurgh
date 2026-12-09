@@ -21,6 +21,8 @@ git worktree add -b codex/eng-123 "$worktree" origin/main
 
 Pass the verified coordinator terminal with `--parent ID` on each dispatch in the default compaction workflow. Give the builder and reviewer their own scope, the exact worktree, the checks and a report path. The prompt gives each worker the commands that record its result and notify the current coordinator. Tell it to stay available for follow-up. Reviewers report findings and leave edits to the builder.
 
+The launcher disables Codex hooks for worker processes and waits for the first working status, turn or recorded result. Workers report completion through the finish and notify commands in their prompt. If startup times out, inspect the terminal named in the error and recover the same attempt.
+
 Use these shortcuts for an attended small issue. They start tracked workers with the default route. For larger issues, or any unattended issue, use the [tracked worker commands below](#run-an-unattended-batch) and select the route from [routing.md](routing.md).
 
 ```sh

@@ -214,8 +214,13 @@ class WorkerRun:
 
     def start(self, args):
         started = self.dispatch(args)
-        if started.get("role") == "fixer" and started.get("supersedes") == "pending":
+        if (started["agent"] == "codex" and started["phase"] == "active"
+                and not started["result"] and not self.has_started(started["terminal"] or {})):
             self.await_startup(started)
+            started = self.status()
+        if started.get("role") == "fixer" and started.get("supersedes") == "pending":
+            if started["agent"] != "codex":
+                self.await_startup(started)
             started["superseded"] = self.clean_superseded()
         return started
 
@@ -223,9 +228,19 @@ class WorkerRun:
         deadline = time.monotonic() + STARTUP_SECONDS
         while started["terminal_id"] and time.monotonic() < deadline:
             observed = terminal(self.binary, started["terminal_id"])
-            if observed is None or observed.get("state") != "live" or self.has_started(observed):
+            if observed is None or observed.get("state") != "live":
+                if started["agent"] == "codex" and not self.read()["result"]:
+                    raise RunError(f"{self.key} exited before startup was confirmed; inspect its terminal")
                 return
+            if self.has_started(observed):
+                return
+            if started["agent"] == "codex":
+                self.verify_terminal(started, observed)
+                if self.read()["result"]:
+                    return
             time.sleep(0.5)
+        if started["agent"] == "codex":
+            raise RunError(f"Startup unconfirmed for {self.key}; inspect hc read {started['terminal_id']} before retrying")
 
     @staticmethod
     def has_started(observed):
@@ -357,7 +372,7 @@ class WorkerRun:
             prompt += f"After the result is recorded, replace SUMMARY with a brief outcome and notify the coordinator:\n{notify}\n"
         flags = ["--model", record["model"]]
         if record["agent"] == "codex":
-            flags += ["--no-daemon", "-c", f"model_reasoning_effort={record['effort']}"]
+            flags += ["--no-daemon", "--disable", "hooks", "-c", f"model_reasoning_effort={record['effort']}"]
             if record["codex_state_write"]:
                 flags += ["--add-dir", str(self.state_dir)]
         else:
