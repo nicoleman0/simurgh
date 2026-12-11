@@ -15,7 +15,7 @@ import tempfile
 RUNNER = Path(__file__).resolve().with_name("herdr-run.py")
 HANDOVER = RUNNER.with_name("herdr-handover.py")
 SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-ISSUE_ID = re.compile(r"[A-Z][A-Z0-9]*-[0-9]+")
+ISSUE_ID = re.compile(r"(?:[A-Z][A-Z0-9]*-[0-9]+|[1-9][0-9]*)")
 SHA = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 REVIEWER = {"claude": "codex", "codex": "claude"}
 PR_FIELDS = "state,headRefOid,headRefName,baseRefName,mergeCommit,url,isCrossRepository"
@@ -76,9 +76,11 @@ def init(args, path):
     if not SLUG.fullmatch(args.repo):
         raise BatchError("Expected a GitHub OWNER/REPO.")
     if any(not ISSUE_ID.fullmatch(issue) for issue in args.issues):
-        raise BatchError("Expected Linear issue IDs such as ENG-123.")
+        raise BatchError("Use a project issue key such as ENG-123 or a repository issue number such as 42.")
     if len(set(args.issues)) != len(args.issues):
         raise BatchError("Batch contains duplicate issues.")
+    if not args.completed_status.strip():
+        raise BatchError("Supply the project's completion status with --completed-status.")
     worktree = Path.cwd()
     git(worktree, "rev-parse", "--show-toplevel")
     git(worktree, "check-ref-format", f"refs/heads/{args.base}")
@@ -90,6 +92,7 @@ def init(args, path):
         "builder": args.builder,
         "base": args.base,
         "merge_authority": args.merge_authority,
+        "completed_status": args.completed_status,
         "queue": args.issues,
         "completed": [],
         "claim": None,
@@ -210,6 +213,9 @@ def close(args, path, state):
     review = state["review"]
     if not review or review.get("issue") != args.issue:
         raise BatchError("Run review-gate for the current issue before closeout.")
+    completed_status = state.get("completed_status", "Done")
+    if args.issue_status != completed_status:
+        raise BatchError(f"Tracker reports {args.issue_status!r}. Expected {completed_status!r} for closeout.")
     if args.pr <= 0:
         raise BatchError("Expected a positive PR number.")
     if any(row["pr"] == args.pr for row in state["completed"]):
@@ -262,6 +268,7 @@ def parse_args():
     start.add_argument("--builder", choices=sorted(REVIEWER), required=True)
     start.add_argument("--base", required=True, help="GitHub base branch name, such as main")
     start.add_argument("--merge-authority", choices=("reviewed", "none"), required=True)
+    start.add_argument("--completed-status", default="Done", help="project tracker completion state (default: Done)")
     start.add_argument("issues", nargs="+")
     commands.add_parser("status", help="show the entire checkpoint")
     commands.add_parser("current", help="show the current issue, checkout and review")
@@ -282,7 +289,7 @@ def parse_args():
     finish.add_argument("--issue", required=True)
     finish.add_argument("--pr", type=int, required=True)
     finish.add_argument("--hc", help="Herdr Core executable used by herdr-run.py")
-    finish.add_argument("--issue-status", choices=("Done",), required=True, help="status verified in Linear")
+    finish.add_argument("--issue-status", required=True, help="status read back from the project tracker")
     return parser.parse_args()
 
 

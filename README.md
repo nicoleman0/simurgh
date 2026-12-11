@@ -1,6 +1,6 @@
 # Simurgh
 
-Agent skills for taking a Linear issue to a merged pull request with several coding CLIs working together. Claude Code and Codex share one process: a thin coordinator sizes the issue, dispatches builders and reviewers as separate workers, and merges only after independent review and passing checks.
+Agent skills for taking an issue from the project's tracker to a merged pull request with several coding CLIs working together. Claude Code and Codex share one process: a thin coordinator sizes the issue, dispatches builders and reviewers as separate workers, and merges only after independent review and passing checks.
 
 The name comes from the Persian mythical bird. In Attar's *Conference of the Birds*, thirty birds (*si murgh*) make the journey and find that together they are the Simurgh.
 
@@ -18,7 +18,7 @@ The name comes from the Persian mythical bird. In Attar's *Conference of the Bir
 
 | Path | What it does |
 |---|---|
-| [`skills/delivery`](skills/delivery/SKILL.md) | The process: Linear statuses, flow from pickup to closeout, roles, review rules. |
+| [`skills/delivery`](skills/delivery/SKILL.md) | Issue selection, delivery, review and closeout using the project's tracker. |
 | [`skills/delivery/routing.md`](skills/delivery/routing.md) | Model and effort per role, CLI and issue size. Fallback order. |
 | [`skills/delivery/herdr.md`](skills/delivery/herdr.md) | Run issues and resumable batches in Herdr Desktop. |
 | [`skills/delivery/batch.md`](skills/delivery/batch.md) | Unattended multi-issue runs. |
@@ -32,7 +32,7 @@ The name comes from the Persian mythical bird. In Attar's *Conference of the Bir
 
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) and [Codex CLI](https://github.com/openai/codex). Cross-review needs two.
 - [Orca](https://github.com/stablyai/orca) with orchestration enabled (Settings, Experimental), or [Herdr Desktop and Herdr Core](https://herdr.dev/core/). Either runner can use the [batch procedure](skills/delivery/batch.md).
-- [Linear](https://linear.app) for issues, and the GitHub CLI (`gh`) for PRs.
+- Access to the project's issue tracker. The supplied PR automation uses the GitHub CLI (`gh`) and requires a GitHub remote.
 - Optional, referenced by the skills: [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) roles, pstack review skills, and [Engram](https://github.com/Gentleman-Programming/engram) memory. Without them, swap in your own review and planning skills.
 - Python 3.9+ and Bash.
 
@@ -60,8 +60,8 @@ To share rules across CLIs, add a `<!-- tool-specific -->` line to `~/.claude/CL
 
 - **Herdr.** Open the target repository in Herdr Desktop, start a coordinator and ask it to use Simurgh's Herdr runner. Start Codex with `--no-daemon`. The [Herdr guide](skills/delivery/herdr.md) covers state setup for batches and an optional chat pane.
 - **Models.** [`routing.md`](skills/delivery/routing.md) names the models I use. Replace them with what your subscriptions offer.
-- **Project details.** Put your Linear team, templates and verify skills in each project's `AGENTS.md`. The delivery skill defers to it.
-- **Usage.** `usage.py ABC-123` attributes sessions to an issue by the issue ID in the worktree path or the first messages, so name worktrees after issues.
+- **Project details.** Name the tracker and its repository or team in the project's `AGENTS.md`. Include any selection, closeout and reporting rules. Linear, GitHub Issues and Forgejo Issues can each be the project's tracker.
+- **Usage.** `usage.py ABC-123` attributes sessions to an issue by the issue ID in the worktree path or the first messages, so use a project-qualified worktree name such as `simurgh-42` for a numbered issue.
 
 ## License
 

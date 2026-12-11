@@ -20,7 +20,7 @@ import time
 
 
 HANDOVER = Path(__file__).resolve().with_name("herdr-handover.py")
-ISSUE_KEY = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)-([A-Za-z][A-Za-z-]*?)(?:-[0-9]+)?")
+ISSUE_KEY = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+|[1-9][0-9]*)-([A-Za-z][A-Za-z-]*?)(?:-[0-9]+)?")
 ROLE_NAMES = {"build": "builder", "review": "reviewer", "screen": "reviewer", "fix": "fixer"}
 STARTUP_SECONDS = 40
 

@@ -26,8 +26,8 @@ Do not promise that a cleared chat will reconnect to Orca. State what a fresh se
 
 ## Report the actual endpoint
 
-- **Merged:** verify the merge commit and relevant checks, reconcile Linear to Done, and post the delivery outcome update if one has not already been posted. Publication and deployment remain separate.
-- **Open or auto-merge pending:** leave Linear In Review. Preserve the branch and auto-merge setting. Record outstanding checks and the post-merge bookkeeping in the handoff. Do not wait indefinitely or claim an autonomous monitor exists unless one was actually established.
+- **Merged:** verify the merge commit and relevant checks, check the project's completion criteria, reconcile the issue in its tracker, and post a delivery update if the project calls for one. Publication and deployment remain separate.
+- **Open or auto-merge pending:** keep the issue open for review according to the project's rules. Preserve the branch and auto-merge setting. Record outstanding checks and the post-merge bookkeeping in the handoff. Do not wait indefinitely or claim an autonomous monitor exists unless one was actually established.
 - **Blocked or unfinished:** preserve resumable work, report the specific blocker, and identify the next action. Do not call the issue complete.
 
 End with the PR state, what was removed or retained, the handoff location, and anything still needed. Avoid repeating the implementation history.

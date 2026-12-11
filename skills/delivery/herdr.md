@@ -1,6 +1,6 @@
 # Run delivery in Herdr Desktop
 
-Follow the [delivery skill](SKILL.md#flow) for issue state, reviewer independence, verification and merge authority. Herdr runs the coordinator and workers in interactive terminals. An unattended batch keeps its queue, review and worker records on disk so a new coordinator can resume it.
+Use the startup and worker commands here when Herdr is the selected runner. When the owner or project also selects Simurgh, follow its [delivery and review process](SKILL.md#flow). Herdr runs the coordinator and workers in interactive terminals. An unattended batch keeps its queue, review and worker records on disk so a new coordinator can resume it.
 
 ## Start in Herdr
 
@@ -89,7 +89,7 @@ Preserve the reports and verify the merge state using the [delivery skill](SKILL
 
 Follow the [batch procedure](batch.md) for preflight, approvals, issue transitions, hosted checks and cleanup. The batch helpers use POSIX file locks on macOS and Linux. Choose a dedicated writable state directory outside the issue worktrees. The supervisor and workers must be able to write their assigned state and report paths under their actual CLI permissions. Check both CLIs' login and folder-trust behavior before starting the queue. Stop and surface any permission prompt that needs the owner.
 
-From the target repository, record the authorized queue once. With `--merge-authority none`, open the PR and wait for its external merge before closing the issue and advancing. Choose `reviewed` only with merge authorization.
+The batch helper verifies PRs on GitHub. Record the authorized queue in the target repository. Use the tracker's issue key or a repository issue number such as `42` for `#42`. Set `completed_status` to the exact value the project checks when reading a completed issue, such as `CLOSED` or `Done`. For numbered issues use a project-qualified worktree name such as `simurgh-42` for usage reporting. With `--merge-authority none`, open the PR and wait for its external merge before closing the issue and advancing. Choose `reviewed` only with merge authorization.
 
 ```sh
 scripts="$HOME/.agents/skills/delivery/scripts"
@@ -97,7 +97,7 @@ state="${XDG_STATE_HOME:-$HOME/.local/state}/simurgh/owner-repo-batch"
 batch="$state/batch.json"
 workers="$state/workers"
 "$scripts/herdr-batch.py" --state "$batch" init \
-  --repo "$repo" --builder codex --base main --merge-authority reviewed ENG-123 ENG-124
+  --repo "$repo" --builder codex --base main --merge-authority reviewed --completed-status "$completed_status" 42 43
 "$scripts/github-delivery.sh" preflight "$repo"
 "$scripts/herdr-batch.py" --state "$batch" current
 ```
@@ -120,7 +120,7 @@ Write the initial report to the assigned temporary path, such as `/tmp/ENG-123-r
 
 Keep a build worker available for fixes. For a follow-up that needs a fresh recorded completion, use a new attempt key and include the earlier work and exact revision in the spec. Verify fixes and send them to the independent reviewer under a new review key. Use the durable result for decisions. If a launch receipt is uncertain, inspect the original key and Core terminal list before starting another attempt. After rotation, recover with `current` and the recorded keys and inspect the recorded result. Preserve any unconsumed result before releasing a worker.
 
-From the original target checkout, record the passing review. In the issue worktree, use the returned SHA with `github-delivery.sh push`. Create or recover the PR for the saved branch and verify its head. Wait for required checks. Re-run `review-gate` with `--for-merge` immediately before `gh pr merge --match-head-commit "$reviewed_sha"`, using the repository's merge method. A changed commit requires another review. Verify the hosted PR is merged before moving the Linear issue to Done. Read the issue back from Linear, then record closeout. The `close` command verifies the hosted PR and records the Linear status you observed before it advances the queue.
+From the original target checkout, record the passing review. In the issue worktree, use the returned SHA with `github-delivery.sh push`. Create or recover the PR for the saved branch and verify its head. Wait for required checks. Re-run `review-gate` with `--for-merge` immediately before `gh pr merge --match-head-commit "$reviewed_sha"`, using the repository's merge method. A changed commit requires another review. Verify the hosted merge. Check the project's acceptance criteria and close the issue according to its tracker rules. Read the issue back from the tracker. The `close` command verifies the hosted PR and compares the observed issue status with the completion status recorded at batch setup.
 
 ```sh
 reviewed_sha=$("$scripts/herdr-batch.py" --state "$batch" review-gate --issue "$issue" \
@@ -137,15 +137,15 @@ gh pr checks --repo "$repo" "$pr" --required --watch &&
   gh pr merge --repo "$repo" "$pr" "$merge_method" --match-head-commit "$reviewed_sha"
 ```
 
-After verifying Done in Linear, record closeout from the original checkout.
+Set `observed_status` from that tracker readback, then record closeout from the original checkout.
 
 ```sh
-"$scripts/herdr-batch.py" --state "$batch" close --issue "$issue" --pr "$pr" --issue-status Done
+"$scripts/herdr-batch.py" --state "$batch" close --issue "$issue" --pr "$pr" --issue-status "$observed_status"
 ```
 
 ### Verify the unattended path
 
-Run the integration test with `SIMURGH_HC="$(command -v hc)" python3 skills/delivery/tests/test_herdr_e2e.py -v`. It starts a separate Core on a temporary socket. It runs two issues with real Git worktrees and a bare remote, with deterministic agent, GitHub and Linear fixtures. Live account and hosted permissions are checked separately during batch preflight. `test_herdr_handover_e2e.py` in the same folder checks handover the same way.
+Run the integration test with `SIMURGH_HC="$(command -v hc)" python3 skills/delivery/tests/test_herdr_e2e.py -v`. It starts a separate Core on a temporary socket. It runs two issues with real Git worktrees and a bare remote, with deterministic agent, GitHub PR and issue-tracker fixtures. Live account and hosted permissions are checked separately during batch preflight. `test_herdr_handover_e2e.py` in the same folder checks handover the same way.
 
 ## Optional chat view
 

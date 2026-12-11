@@ -15,7 +15,7 @@ from core_fixture import IsolatedCoreTest
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 REPOSITORY = "simurgh-fixture/delivery"
 ORIGIN = f"https://github.com/{REPOSITORY}.git"
-ISSUES = ("TEST-1", "TEST-2")
+ISSUES = ("41", "42")
 REPORT_MARKER = (
     "Record the worker result with this command, replacing OUTCOME, REVISION and REPORT:\n"
 )
@@ -131,14 +131,12 @@ def github_fixture(arguments, root):
 
 
 def issue_fixture(arguments, root):
-    database = root / "linear.json"
+    database = root / "tracker.json"
     issues = json.loads(database.read_text(encoding="utf-8"))
     command, issue, *values = arguments
     if command == "set":
         status, = values
-        assert (issues[issue], status) in {
-            ("Todo", "In Progress"), ("In Progress", "In Review"), ("In Review", "Done"),
-        }
+        assert (issues[issue], status) == ("OPEN", "CLOSED")
         issues[issue] = status
         database.write_text(json.dumps(issues), encoding="utf-8")
     else:
@@ -161,7 +159,7 @@ def git_fixture(arguments, root):
 class HerdrDeliveryTest(IsolatedCoreTest):
     def setUp(self):
         super().setUp()
-        for command in ("claude", "codex", "gh", "git", "fixture-linear"):
+        for command in ("claude", "codex", "gh", "git", "fixture-tracker"):
             prefix = [sys.executable, str(Path(__file__).resolve()), "fixture", command, str(self.root)]
             executable = self.bin_path / command
             executable.write_text(f"#!/bin/sh\nexec {shlex.join(prefix)} \"$@\"\n", encoding="utf-8")
@@ -171,7 +169,7 @@ class HerdrDeliveryTest(IsolatedCoreTest):
         self.run_state = self.root / "workers"
         self.batch_state = self.root / "handoff" / "batch.json"
         (self.root / "github.json").write_text("{}", encoding="utf-8")
-        (self.root / "linear.json").write_text(json.dumps(dict.fromkeys(ISSUES, "Todo")), encoding="utf-8")
+        (self.root / "tracker.json").write_text(json.dumps(dict.fromkeys(ISSUES, "OPEN")), encoding="utf-8")
         self.run_command("git", "init", "--bare", "--initial-branch=main", self.remote)
         self.run_command("git", "init", "--initial-branch=main", self.repo)
         self.repo_git("remote", "add", "origin", ORIGIN)
@@ -242,7 +240,7 @@ class HerdrDeliveryTest(IsolatedCoreTest):
         self.run_command(delivery, "preflight", REPOSITORY, cwd=self.repo)
         self.batch(
             "init", "--repo", REPOSITORY, "--builder", "codex", "--base", "main",
-            "--merge-authority", "reviewed", *ISSUES,
+            "--merge-authority", "reviewed", "--completed-status", "CLOSED", *ISSUES,
         )
         merges = []
         for index, issue in enumerate(ISSUES, start=1):
@@ -250,7 +248,6 @@ class HerdrDeliveryTest(IsolatedCoreTest):
                 current = json.loads(self.batch("current"))
                 self.assertEqual((current["position"], current["issue"]), (index, issue))
                 self.assertIsNone(current["claim"])
-                self.run_command("fixture-linear", "set", issue, "In Progress")
                 branch = f"delivery/{issue.lower()}"
                 worktree = self.root / issue
                 self.repo_git("fetch", self.remote, "main")
@@ -279,9 +276,8 @@ class HerdrDeliveryTest(IsolatedCoreTest):
                 number = self.run_command(
                     "gh", "pr", "create", "--repo", REPOSITORY, "--head", branch, "--base", "main", "--title", issue,
                 )
-                self.run_command("fixture-linear", "set", issue, "In Review")
-                close = ("close", "--issue", issue, "--pr", number, "--issue-status", "Done", "--hc", self.core)
-                self.batch(*close, reject="MERGED")
+                close = ("close", "--issue", issue, "--pr", number, "--hc", self.core, "--issue-status")
+                self.batch(*close, "CLOSED", reject="MERGED")
                 checks = self.run_command("gh", "pr", "checks", number, "--required", "--watch")
                 self.assertIn("fixture-check\tpass", checks)
                 if index == 1:
@@ -290,7 +286,7 @@ class HerdrDeliveryTest(IsolatedCoreTest):
                     self.assertNotEqual(changed, reviewed)
                     self.gate(issue, worktree, review_key, reject="differs from current HEAD")
                     self.assertEqual(self.pr(number, "state")["state"], "OPEN")
-                    self.assertEqual(self.run_command("fixture-linear", "get", issue), "In Review")
+                    self.assertEqual(self.run_command("fixture-tracker", "get", issue), "OPEN")
                     self.assertEqual(json.loads(self.batch("current"))["issue"], issue)
                     review_key = f"{issue}-review-2"
                     workers.append(review_key)
@@ -310,9 +306,12 @@ class HerdrDeliveryTest(IsolatedCoreTest):
                 hosted = self.pr(number, "state,headRefOid,mergeCommit")
                 self.assertEqual((hosted["state"], hosted["headRefOid"]), ("MERGED", pinned))
                 merges.append(hosted["mergeCommit"]["oid"])
-                self.run_command("fixture-linear", "set", issue, "Done")
-                self.assertEqual(self.run_command("fixture-linear", "get", issue), "Done")
-                closed = json.loads(self.batch(*close))
+                observed = self.run_command("fixture-tracker", "get", issue)
+                self.batch(*close, observed, reject="Expected 'CLOSED' for closeout")
+                self.run_command("fixture-tracker", "set", issue, "CLOSED")
+                observed = self.run_command("fixture-tracker", "get", issue)
+                self.assertEqual(observed, "CLOSED")
+                closed = json.loads(self.batch(*close, observed))
                 self.assertEqual(closed["cleanup"]["workers"], dict.fromkeys(workers, "released"))
                 self.assertIsNone(json.loads(self.batch("current"))["claim"])
                 for key in workers:
@@ -322,7 +321,7 @@ class HerdrDeliveryTest(IsolatedCoreTest):
         self.assertIsNone(json.loads(self.batch("current"))["issue"])
         self.assertEqual([row["issue"] for row in checkpoint["completed"]], list(ISSUES))
         self.assertEqual([row["merge_sha"] for row in checkpoint["completed"]], merges)
-        self.assertEqual([row["issue_status"] for row in checkpoint["completed"]], ["Done", "Done"])
+        self.assertEqual([row["issue_status"] for row in checkpoint["completed"]], ["CLOSED", "CLOSED"])
         self.assertEqual(self.run_command("git", f"--git-dir={self.remote}", "rev-parse", "main"), merges[-1])
         self.run_command("git", f"--git-dir={self.remote}", "merge-base", "--is-ancestor", *merges)
         self.assertEqual(self.hc("ls", "--all", "--label", f"simurgh-worker={ISSUES[0]}-build-1")["terminals"], [])
@@ -338,7 +337,7 @@ if __name__ == "__main__":
         elif command == "git":
             git_fixture(arguments, Path(root))
         else:
-            assert command == "fixture-linear"
+            assert command == "fixture-tracker"
             issue_fixture(arguments, Path(root))
     else:
         unittest.main()

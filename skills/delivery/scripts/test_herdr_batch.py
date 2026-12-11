@@ -153,6 +153,18 @@ class HerdrBatchTest(unittest.TestCase):
         self.assertEqual(completed["merge_sha"], MERGE_SHA)
         self.assertEqual(completed["issue_status"], "Done")
 
+    def test_existing_checkpoint_uses_original_completion_status(self):
+        self.init()
+        state = json.loads(self.state.read_text())
+        del state["completed_status"]
+        self.state.write_text(json.dumps(state))
+        self.claim()
+        self.receipt()
+        self.gate()
+        self.hosted_pr()
+        self.close(status="Closed", error="Expected 'Done' for closeout")
+        self.assertEqual(json.loads(self.close())["issue"], "ENG-3")
+
     def test_claim_pins_worktree_and_branch_before_dispatch(self):
         self.init()
         self.claim(issue="ENG-3", error="Current issue: ENG-8")
@@ -213,7 +225,7 @@ class HerdrBatchTest(unittest.TestCase):
         self.close(error="Run review-gate")
         self.receipt()
         self.gate()
-        self.close(status="In Review", error="invalid choice")
+        self.close(status="In Review", error="Expected 'Done' for closeout")
         for changes, error in (
             ({"state": "OPEN"}, "does not report PR #17 as MERGED"),
             ({"headRefOid": MERGE_SHA}, "head differs from the reviewed SHA"),

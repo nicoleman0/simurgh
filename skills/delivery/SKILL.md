@@ -1,48 +1,35 @@
 ---
 name: delivery
-description: Pick or recommend Linear issues using Linear directly. Use for tracked delivery from issue selection through build, review, merge and worktree cleanup. Load a runner guide only when work needs a runner.
+description: Use when the owner or project selects Simurgh for issue selection, delivery, review or closeout. Read and update issues in the project's tracker. Load a runner guide only when work needs a runner.
 ---
 
 # Delivery
 
-The project's `AGENTS.md` holds what is specific to it: Linear team and templates, product docs, verify skills, where to start. This skill holds the process. If they disagree, the project file wins.
+The project's `AGENTS.md` holds what is specific to it: issue tracker and project or repository, templates, completion criteria, reporting conventions and verification commands. This skill holds the process. If they disagree, the project file wins.
 
 For multi-issue runs, use the [unattended batch procedure](batch.md).
 
 ## Runner selection
 
-Use Linear directly to browse the backlog or recommend an issue. When work needs a worktree or worker, use the owner's explicit choice for this task, then their configured default. If neither is set, ask which runner to use.
+Browse issues in the project’s tracker. If the tracker is unclear, check the supplied issue link and project instructions before asking. When work needs a worktree or worker, use the owner's explicit choice for this task, then their configured default. If neither is set, ask which runner to use.
 
 For Herdr Desktop, follow the [Herdr guide](herdr.md). For Orca, follow the Orca instructions below. Load only the selected runner's skills. Both runners use the same issue, review and merge gates.
 
 ## Sources of truth
 
-- **Linear**: scope, priority and work state. Codex uses its Linear plugin. In an Orca run, agents can also use `orca linear` with the `orca-linear` skill.
+- The project's issue tracker holds scope, priority and work state. Follow its linked issue even when the code lives on a different host.
 - **BMAD artifacts** (`_bmad-output/`): PRDs, architecture, epics and stories, when the project uses BMAD.
 - **Engram**: durable decisions and findings that are costly to rediscover. Save conclusions, not events.
 
-## Linear structure
+## Issue selection
 
-- Use finite outcome Projects with a clear completion boundary. Don't create a Project for each small fix.
-- Use labels for enduring areas and the team backlog for unselected ideas.
-- Use milestones for usable increments. Give each a completion criterion and contributing issues; dates are optional. Don't impose a research/backend/frontend/test waterfall.
-- Every issue states its user outcome and exclusions, source context and real prerequisites, ownership boundary, and acceptance criteria/checks.
-- Add blockers only for concrete technical prerequisites. Don't invent cross-Project blockers.
-- Use the project's Linear templates when its `AGENTS.md` names them.
-
-## Statuses
-
-- **Backlog**: captured, not picked up.
-- **Todo**: ready, authorized, bounded and unblocked.
-- **In Progress**: claimed.
-- **In Review**: reviewable results and checks exist (a PR for code).
-- **Done**: acceptance criteria met, implementation merged.
+Use the project's tracker to find authorized, unblocked work. Check the issue's outcome, scope, prerequisites and acceptance criteria. Follow the project's templates, ownership conventions and status transitions. For a tracker with open and closed issues, record progress on the open issue and link the PR.
 
 ## Flow
 
-1. **Pick up.** Take a Todo issue that meets the issue rules above; if not, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Move it to In Progress and record the chat and worktree on the issue. A Codex coordinator stays in the same chat through automatic compaction. Arm [automatic handover](herdr.md#automatic-handover) only when the owner requests it. Unless the owner already said, ask which CLIs (Codex and Claude) have usage headroom.
+1. **Pick up.** Take a ready issue that meets the project's selection rules. If its scope is unclear, refine it first (`bmad-agent-pm` or `bmad-spec`). Size it `small`, `medium` or `large` and say which. Claim the issue according to the project's rules and record the chat and worktree there. A Codex coordinator stays in the same chat through automatic compaction. Arm [automatic handover](herdr.md#automatic-handover) only when the owner requests it. Unless the owner already said, ask which CLIs (Codex and Claude) have usage headroom.
 2. **Design**, only when interfaces or ownership are unclear: `bmad-agent-architect`, `pstack-architect`. Skip for small fixes.
-3. **Build** in the issue's own worktree, using a worker from the selected runner. For Orca, create it with `orca worktree create --linear-issue <ID>`. Use `bmad-agent-dev` / `bmad-build` to build the smallest useful end-to-end slice. Use `pstack-tdd` only when asked or when there is an obvious cheap test target.
+3. **Build** in the issue's own worktree, using a worker from the selected runner. For Orca, use the installed `orca-cli` guide to create the worktree. Projects using Linear can use `orca worktree create --linear-issue <ID>`. Use `bmad-agent-dev` / `bmad-build` to build the smallest useful end-to-end slice. Use `pstack-tdd` only when asked or when there is an obvious cheap test target.
 4. **Review** with the other CLI. Codex-built work gets a Claude reviewer, and the reverse. If the independent reviewer is unavailable, hold the review until capacity returns. Start a reviewer in the selected runner. For Orca, use the `orchestration` skill. The reviewer reports findings and the builder fixes them.
    - `small`: a screen first, using the other CLI’s small reviewer row. It reads the diff against the acceptance criteria and reports findings or "clean". Start the full `medium` review only when it reports findings or doubts.
    - `medium`: one reviewer, no subagents. It uses `pstack-interrogate` and checks the diff against the issue's acceptance criteria, plus `pstack-blast-radius` for risky diffs.
@@ -51,8 +38,8 @@ For Herdr Desktop, follow the [Herdr guide](herdr.md). For Orca, follow the Orca
    - After a fix, the coordinator checks each finding against the fixed revision using the original reproduction or another direct check. A passing regression test, a wording check against its source, or a clean lint run usually closes the corresponding finding.
    - For an issue of any size, bring back an independent reviewer when the fix changes a consequential mechanism (for example, which records a deletion query selects) or the available evidence leaves the outcome uncertain. Route this as a focused `medium` review. Give the reviewer the findings, the diff since review, the check results and the remaining question. Required CI must pass before merge.
 5. **Verify** with the project's verify skills. Report what ran, what passed, and what was not verified.
-6. **Ship.** After review and checks: commit with the owner's Git identity, push a feature branch, open a PR, move the issue to In Review. Use ordinary Git and gh access first. The delivery request covers the feature-branch push and PR. Explicit merge authority given at pickup carries through independent review and passing checks.
-7. **Close out.** Run `~/.agents/skills/delivery/scripts/usage.py <ISSUE-ID>` and add its totals to the issue in one comment. Save durable decisions to Engram. After work ships (merged, published or deployed), post one Linear project update: outcomes, evidence, limits, next steps, links. Batch related work; no per-commit or pre-merge updates.
+6. **Ship.** After review and checks: commit with the owner's Git identity, push a feature branch, open a PR and link it from the issue. Apply the project's review status if it uses one. Use Git and the project's code-host tools. The delivery request covers the feature-branch push and PR. Explicit merge authority given at pickup carries through independent review and passing checks.
+7. **Close out.** Run `~/.agents/skills/delivery/scripts/usage.py <issue-key>` with the project-qualified worktree key (for example `simurgh-42`) and add its totals to the issue in one comment. Save durable decisions to Engram. Verify the issue meets the project's completion criteria and read back its state in the tracker. If the project calls for a delivery update, follow its timing and destination. Distinguish merge, publication and deployment.
 
 ### Small-issue evaluation
 
